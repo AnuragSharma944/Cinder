@@ -1,0 +1,2 @@
+# Keep SQLx migration checksums identical across Windows, macOS, Linux, and CI.
+*.sql text eol=lf
