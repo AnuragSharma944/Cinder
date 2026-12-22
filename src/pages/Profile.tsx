@@ -110,14 +110,6 @@ export default function Profile({ openGame }: { openGame: (id: string) => void }
         ) : (
           <p className="hint">Play time shows up here after you launch games from Cinder.</p>
         )}
-
-        <div className="glass note">
-          <h2>Steam profile</h2>
-          <p>
-            Achievements and friends come from your Steam account. Linking it is planned for a
-            later step, so they are not shown yet.
-          </p>
-        </div>
       </div>
 
       {editing && <EditProfileDialog onClose={() => setEditing(false)} />}

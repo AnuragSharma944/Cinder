@@ -23,6 +23,8 @@ fn allowed(url: &str) -> bool {
                             || h.ends_with("steamgriddb.com")
                             || h.ends_with("akamaihd.net")
                             || h.ends_with("igdb.com")
+                            || h.ends_with("rawg.io")
+                            || h.ends_with("googleusercontent.com")
                     })
                     .unwrap_or(false)
         }
@@ -115,7 +117,7 @@ pub fn emptiness(bytes: &[u8]) -> Option<f32> {
     Some(0.7 * flat_mid as f32 / all_mid as f32 + 0.3 * flat_all as f32 / all_all as f32)
 }
 
-fn tiny(bytes: &[u8]) -> Option<Vec<f32>> {
+pub fn tiny(bytes: &[u8]) -> Option<Vec<f32>> {
     let img = image::load_from_memory(bytes).ok()?;
     let small = img
         .resize_exact(16, 16, image::imageops::FilterType::Triangle)
@@ -131,24 +133,39 @@ fn tiny(bytes: &[u8]) -> Option<Vec<f32>> {
     Some(out)
 }
 
+/// Difference between two precomputed `tiny()` signatures (0 = identical).
+pub fn sig_diff(a: &[f32], b: &[f32]) -> f32 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 1.0;
+    }
+    a.iter().zip(b.iter()).map(|(p, q)| (p - q).abs()).sum::<f32>() / n as f32
+}
+
 /// How different two pictures look, 0 (identical) .. 1. Works across sizes,
 /// so a 32px Steam icon can be matched with a sharp 512px version of it.
 pub fn difference(a: &[u8], b: &[u8]) -> Option<f32> {
     let (x, y) = (tiny(a)?, tiny(b)?);
-    let n = x.len().min(y.len());
-    if n == 0 {
-        return None;
-    }
-    Some(x.iter().zip(y.iter()).map(|(p, q)| (p - q).abs()).sum::<f32>() / n as f32)
+    Some(sig_diff(&x, &y))
 }
 
-/// A small picture, smoothly enlarged to 128px and returned as a data: address.
+/// Returns a crisp PNG data URL (keeps 256x256 intact; upscales smaller icons smoothly with light sharpening).
 pub fn upscale_data_url(bytes: &[u8]) -> Option<String> {
     use base64::Engine;
     let img = image::load_from_memory(bytes).ok()?;
-    let big = img.resize_exact(128, 128, image::imageops::FilterType::Lanczos3);
+    let (w, h) = (img.width(), img.height());
+    let out = if w >= 128 || h >= 128 {
+        if w > 256 || h > 256 {
+            img.resize(256, 256, image::imageops::FilterType::Lanczos3)
+        } else {
+            img
+        }
+    } else {
+        img.resize_exact(256, 256, image::imageops::FilterType::Lanczos3)
+            .unsharpen(0.8, 4)
+    };
     let mut cur = std::io::Cursor::new(Vec::new());
-    big.write_to(&mut cur, image::ImageFormat::Png).ok()?;
+    out.write_to(&mut cur, image::ImageFormat::Png).ok()?;
     Some(format!(
         "data:image/png;base64,{}",
         base64::engine::general_purpose::STANDARD.encode(cur.into_inner())

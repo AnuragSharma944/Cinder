@@ -1,9 +1,8 @@
-//! Game save backup and restore, by running Ludusavi (https://github.com/mtkennerly/ludusavi).
+//! Game save backup and restore, powered by the bundled Ludusavi sidecar
+//! (https://github.com/mtkennerly/ludusavi, MIT license).
 //!
-//! Ludusavi knows where thousands of games keep their saves and does the file copying.
-//! Cinder finds it, runs it with `--api` (JSON output), and shows the result.
-//! Cinder does not bundle Ludusavi yet: it uses the copy the user installed, with its own
-//! configuration folder, so the user's own Ludusavi settings are never touched.
+//! Cinder ships `ludusavi.exe` alongside the app so users install nothing.
+//! It always runs with Cinder's own `--config` folder and `--api` JSON output.
 
 use serde::Serialize;
 use serde_json::Value;
@@ -50,12 +49,26 @@ pub fn version(tool: &Path) -> Option<String> {
     }
 }
 
-/// Finds Ludusavi: the path saved in Settings first, then the system PATH.
+/// Finds the save engine:
+/// 1. User override saved in Settings (if set and valid)
+/// 2. Bundled sidecar next to Cinder's executable (`ludusavi.exe`)
+/// 3. System PATH (`ludusavi`)
 /// Returns (path to run, version text).
 pub fn locate(saved: Option<&str>) -> Option<(String, String)> {
     if let Some(p) = saved.filter(|p| !p.trim().is_empty()) {
         if let Some(v) = version(Path::new(p)) {
             return Some((p.to_string(), v));
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sidecar_name = if cfg!(windows) { "ludusavi.exe" } else { "ludusavi" };
+            let candidate = dir.join(sidecar_name);
+            if candidate.is_file() {
+                if let Some(v) = version(&candidate) {
+                    return Some((candidate.to_string_lossy().to_string(), v));
+                }
+            }
         }
     }
     version(Path::new("ludusavi")).map(|v| ("ludusavi".to_string(), v))
@@ -88,8 +101,8 @@ fn game_names(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Ludusavi identifies games by its own titles. Ask it for ours (Steam id first, then name);
-/// if it cannot say, fall back to our title.
+/// Ludusavi identifies games by its own titles. Ask it for ours (Steam id, exact title,
+/// then normalized title); if it cannot say, fall back to our title.
 pub fn resolve_name(tool: &Path, config: &Path, title: &str, steam_id: Option<&str>) -> String {
     if let Some(id) = steam_id {
         if let Ok(o) = run(tool, config, &["find", "--api", "--steam-id", id]) {
@@ -99,6 +112,11 @@ pub fn resolve_name(tool: &Path, config: &Path, title: &str, steam_id: Option<&s
         }
     }
     if let Ok(o) = run(tool, config, &["find", "--api", title]) {
+        if let Some(n) = o.json.as_ref().map(game_names).and_then(|v| v.into_iter().next()) {
+            return n;
+        }
+    }
+    if let Ok(o) = run(tool, config, &["find", "--api", "--normalized", title]) {
         if let Some(n) = o.json.as_ref().map(game_names).and_then(|v| v.into_iter().next()) {
             return n;
         }

@@ -32,3 +32,18 @@ export const sgdbCover = (apiKey: string, appId: number, title: string): Promise
   inTauri()
     ? invoke<string | null>("sgdb_cover", { apiKey, appId, title })
     : Promise.resolve(null);
+
+export const sgdbCoverByTitle = (
+  apiKey: string,
+  cacheKey: string,
+  title: string,
+  steamAppId?: number
+): Promise<string | null> =>
+  inTauri()
+    ? invoke<string | null>("sgdb_cover_title", {
+        apiKey,
+        cacheKey,
+        title,
+        steamAppId: steamAppId ?? null,
+      })
+    : Promise.resolve(null);

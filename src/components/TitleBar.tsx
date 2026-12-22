@@ -14,6 +14,7 @@ interface Props {
   openGame: (id: string) => void;
   openApp: (id: number) => void;
   openIgdb: (id: number) => void;
+  openRawg: (id: number) => void;
   back: () => void;
   forward: () => void;
   canBack: boolean;
@@ -36,7 +37,7 @@ export default function TitleBar(p: Props) {
         <ChevronRight />
       </button>
 
-      <NavBar route={p.route} go={p.go} openGame={p.openGame} openApp={p.openApp} openIgdb={p.openIgdb} />
+      <NavBar route={p.route} go={p.go} openGame={p.openGame} openApp={p.openApp} openIgdb={p.openIgdb} openRawg={p.openRawg} />
 
       <div className="right">
         <button className="glass round friends" aria-label="Friends" title="Friends (coming soon)">

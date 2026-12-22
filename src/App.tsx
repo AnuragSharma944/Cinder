@@ -4,8 +4,8 @@ import { LibraryProvider } from "./library";
 import { ProfileProvider } from "./profile";
 import { UpdateProvider } from "./updates";
 import TitleBar from "./components/TitleBar";
-import GlassDefs from "./components/GlassDefs";
 import UpdateToast from "./components/UpdateToast";
+import StartupSplash from "./components/StartupSplash";
 import Home from "./pages/Home";
 import Catalogue from "./pages/Catalogue";
 import Library from "./pages/Library";
@@ -34,6 +34,7 @@ export default function App() {
   const openGame = (id: string) => go({ page: "game", gameId: id, from });
   const openApp = (id: number) => go({ page: "game", appId: id, from });
   const openIgdb = (id: number) => go({ page: "game", igdbId: id, from });
+  const openRawg = (id: number) => go({ page: "game", rawgId: id, from });
   const back = () => setIdx((i) => Math.max(0, i - 1));
   const forward = () => setIdx((i) => Math.min(stack.length - 1, i + 1));
 
@@ -45,9 +46,11 @@ export default function App() {
     case "catalogue":
       page = (
         <Catalogue
+          openGame={openGame}
           openApp={openApp}
           openIgdb={openIgdb}
-          onSetup={() => go({ page: "settings" })}
+          openRawg={openRawg}
+          onSetup={() => go({ page: "settings", section: "integrations" })}
         />
       );
       break;
@@ -60,8 +63,9 @@ export default function App() {
           gameId={route.gameId}
           appId={route.appId}
           igdbId={route.igdbId}
+          rawgId={route.rawgId}
           onBack={back}
-          onOpenSettings={() => go({ page: "settings" })}
+          onOpenSettings={() => go({ page: "settings", section: "integrations" })}
         />
       );
       break;
@@ -80,13 +84,13 @@ export default function App() {
       <ProfileProvider>
       <LibraryProvider>
       <UpdateProvider>
-        <GlassDefs />
         <TitleBar
           route={route}
           go={go}
           openGame={openGame}
           openApp={openApp}
           openIgdb={openIgdb}
+          openRawg={openRawg}
           back={back}
           forward={forward}
           canBack={idx > 0}
@@ -95,10 +99,11 @@ export default function App() {
         <UpdateToast onView={() => go({ page: "settings", section: "updates" })} />
         <main
           className="page"
-          key={route.page + (route.gameId ?? "") + (route.appId ?? "") + (route.igdbId ?? "")}
+          key={route.page + (route.gameId ?? "") + (route.appId ?? "") + (route.igdbId ?? "") + (route.rawgId ?? "")}
         >
           {page}
         </main>
+        <StartupSplash />
       </UpdateProvider>
       </LibraryProvider>
       </ProfileProvider>

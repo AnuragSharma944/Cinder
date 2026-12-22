@@ -14,6 +14,10 @@ export interface SteamAssets {
 
 const cache = new Map<number, SteamAssets>();
 
+export function clearSteamAssetsCache(): void {
+  cache.clear();
+}
+
 export async function loadSteamAssets(ids: number[]): Promise<Record<number, SteamAssets>> {
   const missing = ids.filter((id) => !cache.has(id));
   if (missing.length > 0 && inTauri()) {

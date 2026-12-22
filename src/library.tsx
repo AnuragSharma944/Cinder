@@ -10,10 +10,10 @@ import {
 import * as api from "./lib/api";
 import type { LibGame } from "./lib/api";
 import { findSteamApp, steamLocalIcon } from "./lib/steam";
-import { loadSteamAssets, type SteamAssets } from "./lib/steamAssets";
+import { clearSteamAssetsCache, loadSteamAssets, type SteamAssets } from "./lib/steamAssets";
 import { sgdbAssets, type SgdbAssets } from "./lib/sgdb";
 import { capsuleUrls, coverUrls, headerUrls, heroUrls, logoUrls } from "./lib/art";
-import { igdbArt as fetchIgdbArt, igdbKeys, type IgdbArt } from "./lib/igdb";
+import { igdbArt as fetchIgdbArt, igdbCreds, type IgdbArt } from "./lib/igdb";
 import { useSettings } from "./settings";
 
 // Every image address worth trying for a game, best first. SteamGridDB (if you
@@ -39,6 +39,8 @@ interface Ctx {
   removeGame: (id: string) => Promise<void>;
   steamIdFor: (g: LibGame) => number | undefined;
   artFor: (g: LibGame) => GameArt;
+  artTick: number;
+  refreshArt: (scope: "sgdb" | "igdb") => void;
 }
 const LibraryContext = createContext<Ctx | null>(null);
 
@@ -59,6 +61,24 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const igdbSig = useRef("");
   const asked = useRef<Set<string>>(new Set());
   const askedKey = useRef("");
+  const [sgdbTick, setSgdbTick] = useState(0);
+  const [igdbTick, setIgdbTick] = useState(0);
+
+  const refreshArt = useCallback((scope: "sgdb" | "igdb") => {
+    if (scope === "sgdb") {
+      clearSteamAssetsCache();
+      asked.current.clear();
+      askedIcons.current.clear();
+      setSgdb({});
+      setSassets({});
+      setLocalIcons({});
+      setSgdbTick((n) => n + 1);
+    } else {
+      askedIgdb.current.clear();
+      setIgdb({});
+      setIgdbTick((n) => n + 1);
+    }
+  }, []);
 
   const rescan = useCallback(async () => {
     setLoading(true);
@@ -145,9 +165,9 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [games]);
+  }, [games, sgdbTick]);
 
-  // SteamGridDB: covers, heroes, logos, and icons, once per game (then saved).
+  // SteamGridDB: covers, heroes, logos, and icons (personal key or built-in proxy).
   useEffect(() => {
     const key = settings.sgdbKey.trim();
     if (askedKey.current !== key) {
@@ -155,7 +175,6 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       asked.current.clear();
       setSgdb({});
     }
-    if (!key) return;
     let cancelled = false;
     (async () => {
       for (const g of games) {
@@ -179,7 +198,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [games, settings.sgdbKey]);
+  }, [games, settings.sgdbKey, sgdbTick]);
 
   const removeMissing = useCallback(async (): Promise<number> => {
     try {
@@ -192,16 +211,15 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // IGDB: covers, artworks, and screenshots for games from any store, once per game (then saved).
+  // IGDB: covers, artworks, and screenshots for games from any store (personal keys or built-in proxy).
   useEffect(() => {
-    const keys = igdbKeys(settings);
-    const sig = keys ? `${keys.id}:${keys.secret}` : "";
+    const keys = igdbCreds(settings);
+    const sig = `${keys.id}:${keys.secret}`;
     if (igdbSig.current !== sig) {
       igdbSig.current = sig;
       askedIgdb.current.clear();
       setIgdb({});
     }
-    if (!keys) return;
     let off = false;
     (async () => {
       for (const g of games) {
@@ -224,7 +242,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       off = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [games, settings.igdbClientId, settings.igdbClientSecret]);
+  }, [games, settings.igdbClientId, settings.igdbClientSecret, igdbTick]);
 
   // Steam's own (hashed) image addresses, so newer games get proper covers and heroes.
   useEffect(() => {
@@ -239,7 +257,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return () => {
       off = true;
     };
-  }, [games, steamIds]);
+  }, [games, steamIds, sgdbTick]);
 
   // The small icon the Steam app itself shows for each Steam game on this PC.
   useEffect(() => {
@@ -262,7 +280,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
     return () => {
       off = true;
     };
-  }, [games]);
+  }, [games, sgdbTick]);
 
   const steamIdFor = (g: LibGame): number | undefined =>
     g.source === "steam" ? Number(g.sourceId) || undefined : steamIds[g.id];
@@ -279,7 +297,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       cover: [...one(s?.grid), ...one(sa?.capsule), ...(id ? coverUrls(id) : []), ...one(ig?.cover)],
       hero: [...one(s?.hero), ...one(sa?.hero), ...(id ? heroUrls(id) : []), ...one(ig?.hero)],
       logo: [...one(sa?.logo), ...(id ? logoUrls(id) : []), ...one(s?.logo)],
-      // Steam-style icon first, then Steam's own small icon, then covers.
+      // Official Steam-style icon first (SGDB HD match -> Steam's own 256x256 .ico), then covers.
       icon: [
         ...one(s?.icon),
         ...(local ? [local] : []),
@@ -313,6 +331,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         removeGame,
         steamIdFor,
         artFor,
+        artTick: sgdbTick,
+        refreshArt,
       }}
     >
       {children}

@@ -28,22 +28,35 @@ pub struct SgdbAssets {
 }
 
 async fn get(key: &str, segments: &[&str], query: &[(&str, &str)]) -> Result<Value, String> {
-    let mut url = reqwest::Url::parse(BASE).map_err(|e| e.to_string())?;
-    url.path_segments_mut()
-        .map_err(|_| "invalid SteamGridDB address".to_string())?
-        .extend(segments);
     let client = reqwest::Client::builder()
         .user_agent("Cinder/0.1")
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|e| e.to_string())?;
-    let resp = client
-        .get(url)
-        .query(query)
-        .bearer_auth(key)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = if key.trim().is_empty() {
+        let path = segments.join("/");
+        let mut q: Vec<(&str, &str)> = Vec::with_capacity(query.len() + 1);
+        q.push(("path", path.as_str()));
+        q.extend_from_slice(query);
+        client
+            .get(format!("{}/api/sgdb", crate::igdb::PROXY))
+            .query(&q)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        let mut url = reqwest::Url::parse(BASE).map_err(|e| e.to_string())?;
+        url.path_segments_mut()
+            .map_err(|_| "invalid SteamGridDB address".to_string())?
+            .extend(segments);
+        client
+            .get(url)
+            .query(query)
+            .bearer_auth(key)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    };
     let status = resp.status();
     if status.as_u16() == 401 || status.as_u16() == 403 {
         return Err("SteamGridDB rejected the API key. Check it in Settings.".into());
@@ -112,8 +125,7 @@ fn pick(v: &Value, prefs: &[&str], min_w: u64, png_only: bool) -> Option<String>
         .map(String::from)
 }
 
-/// Icons: the "official" ones (the same style Steam shows in its library list)
-/// first, then the sharpest. Any image type is fine (PNG, ICO, WebP...).
+/// Icons: prefer crisp high-resolution icons (>= 128px), then official style, then score.
 fn pick_icon(v: &Value) -> Option<String> {
     let items = v.get("data")?.as_array()?;
     let mut best: Option<(i64, &Value)> = None;
@@ -126,9 +138,12 @@ fn pick_icon(v: &Value) -> Option<String> {
         if width != 0 && width < 32 {
             continue;
         }
+        let crisp = width >= 128;
         let official = it.get("style").and_then(|x| x.as_str()) == Some("official");
         let score = it.get("score").and_then(|x| x.as_i64()).unwrap_or(0);
-        let key = (if official { 0 } else { 1_000_000 }) - (width.min(512) as i64) * 1000
+        let key = (if crisp { 0 } else { 2_000_000 })
+            + (if official { 0 } else { 1_000_000 })
+            - (width.min(512) as i64) * 1000
             - score.clamp(-900, 900);
         if best.map_or(true, |(k, _)| key < k) {
             best = Some((key, it));
@@ -255,10 +270,28 @@ pub async fn assets(
         .await
         .ok();
     let icon = match (&icons, &local_icon) {
-        (Some(v), Some(local)) => match_icon(v, local).await,
+        (Some(v), Some(local)) => match_icon(v, local).await.or_else(|| pick_icon(v)),
         (Some(v), None) => pick_icon(v),
         _ => None,
     };
 
     Ok(SgdbAssets { game_id: id, name, grid, hero, logo, icon })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn pick_icon_prefers_crisp_hd_over_tiny_official() {
+        let v = json!({
+            "data": [
+                { "url": "https://x/tiny.ico", "width": 32, "style": "official", "score": 50 },
+                { "url": "https://x/hd.png", "width": 256, "style": "custom", "score": 10 },
+                { "url": "https://x/best.png", "width": 256, "style": "official", "score": 5 }
+            ]
+        });
+        assert_eq!(pick_icon(&v).as_deref(), Some("https://x/best.png"));
+    }
 }

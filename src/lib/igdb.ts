@@ -52,11 +52,18 @@ export interface IgdbKeys {
   secret: string;
 }
 
+export const PROXY_IGDB: IgdbKeys = { id: "", secret: "" };
+
 /** The saved credentials, or null if either one is missing. */
 export function igdbKeys(s: { igdbClientId: string; igdbClientSecret: string }): IgdbKeys | null {
   const id = s.igdbClientId.trim();
   const secret = s.igdbClientSecret.trim();
   return id && secret ? { id, secret } : null;
+}
+
+/** Personal credentials when entered, otherwise empty (routes via Cinder's built-in proxy). */
+export function igdbCreds(s: { igdbClientId: string; igdbClientSecret: string }): IgdbKeys {
+  return igdbKeys(s) ?? PROXY_IGDB;
 }
 
 const needDesktop = () => Promise.reject(new Error("IGDB loads in the desktop app."));

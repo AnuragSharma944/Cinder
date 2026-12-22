@@ -242,3 +242,105 @@ pub fn steam_icon_file(app_id: &str) -> Option<PathBuf> {
     }
     None
 }
+
+/// Parses a Windows `.url` shortcut file for `(steam_app_id, icon_file_path)`.
+pub fn parse_steam_url_shortcut(text: &str) -> Option<(String, PathBuf)> {
+    let mut app_id: Option<String> = None;
+    let mut icon_file: Option<PathBuf> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("URL=steam://rungameid/") {
+            let digits = rest.trim();
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                app_id = Some(digits.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("IconFile=") {
+            let p = PathBuf::from(rest.trim());
+            if p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("ico"))
+                .unwrap_or(false)
+            {
+                icon_file = Some(p);
+            }
+        }
+    }
+    Some((app_id?, icon_file?))
+}
+
+/// Exact 256x256 `.ico` path Steam itself recorded in Desktop / Start Menu `.url` shortcuts.
+pub fn steam_shortcut_icon(app_id: &str) -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        dirs.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Steam"),
+        );
+    }
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        dirs.push(PathBuf::from(profile).join("Desktop"));
+    }
+    for dir in dirs {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("url"))
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&p) else {
+                continue;
+            };
+            if let Some((id, icon)) = parse_steam_url_shortcut(&text) {
+                if id == app_id && icon.is_file() {
+                    return Some(icon);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Official high-resolution `.ico` files (up to 256x256) Steam stores in `steam/games/`.
+pub fn steam_ico_files() -> Vec<PathBuf> {
+    let Some(dir) = steam_root().map(|r| r.join("steam").join("games")) else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.eq_ignore_ascii_case("ico"))
+                .unwrap_or(false)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_steam_url_shortcut_icon() {
+        let sample = "[InternetShortcut]\r\nURL=steam://rungameid/3240220\r\nIconFile=C:\\Program Files (x86)\\Steam\\steam\\games\\06b52e09.ico\r\n";
+        let (id, icon) = parse_steam_url_shortcut(sample).unwrap();
+        assert_eq!(id, "3240220");
+        assert!(icon.to_string_lossy().ends_with("06b52e09.ico"));
+        assert!(parse_steam_url_shortcut("URL=https://example.com\nIconFile=a.exe").is_none());
+    }
+}

@@ -7,8 +7,10 @@ import DownloadDialog from "../components/DownloadDialog";
 import LogoImg from "../components/LogoImg";
 import SavesCard from "../components/SavesCard";
 import { gradientFor, heroUrls, logoUrls } from "../lib/art";
-import { igdbGame, igdbKeys, type IgdbGame, type StoreLink } from "../lib/igdb";
-import { steamDetails, type Details } from "../lib/steam";
+import { igdbCreds, igdbGame, type IgdbGame, type IgdbShot, type StoreLink } from "../lib/igdb";
+import { rawgCred, rawgGame, rawgSearch } from "../lib/rawg";
+import { sgdbAssets, type SgdbAssets } from "../lib/sgdb";
+import { findSteamApp, steamDetails, type Details } from "../lib/steam";
 import { useSteamAssets } from "../lib/steamAssets";
 import {
   SOURCE_LABEL,
@@ -19,52 +21,124 @@ import {
 } from "../lib/format";
 
 const one = (u?: string | null): string[] => (u ? [u] : []);
+const normTitle = (s: string) =>
+  tidy(s)
+    .toLowerCase()
+    .replace(/\b(enhanced|legacy|special|definitive|remastered|ultimate|deluxe|goty|game of the year|edition)\b/g, "")
+    .replace(/[^a-z0-9]+/g, "");
 
 export default function GamePage({
   gameId,
   appId,
   igdbId: routeIgdbId,
+  rawgId: routeRawgId,
   onBack,
   onOpenSettings,
 }: {
   gameId?: string;
   appId?: number;
   igdbId?: number;
+  rawgId?: number;
   onBack: () => void;
   onOpenSettings: () => void;
 }) {
   const { settings } = useSettings();
-  const keys = igdbKeys(settings);
-  const { games, launch, toggleFavorite, removeGame, steamIdFor, igdbIdFor, artFor, error } = useLibrary();
+  const keys = igdbCreds(settings);
+  const rKey = rawgCred(settings);
+  const sgdbKey = settings.sgdbKey.trim();
+  const { games, launch, toggleFavorite, removeGame, steamIdFor, igdbIdFor, artFor, artTick, error } = useLibrary();
   const game = gameId ? games.find((g) => g.id === gameId) : undefined;
   const igdbId = routeIgdbId ?? (game ? igdbIdFor(game) : undefined);
 
   const [igdb, setIgdb] = useState<IgdbGame | null>(null);
+  const [rawgShots, setRawgShots] = useState<IgdbShot[]>([]);
+  const [dataSource, setDataSource] = useState<"igdb" | "rawg" | null>(null);
+  const [fallbackSteamId, setFallbackSteamId] = useState<number | undefined>(undefined);
+  const [storeSgdb, setStoreSgdb] = useState<SgdbAssets | null>(null);
   const [details, setDetails] = useState<Details | null>(null);
   const [detailsError, setDetailsError] = useState<string | null>(null);
   const [shot, setShot] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [removing, setRemoving] = useState(false);
+  const [aboutExpanded, setAboutExpanded] = useState(false);
+  const rawgLookupTitle = game?.title ?? igdb?.name ?? details?.name ?? "";
 
-  // IGDB details work for any store. If the game also has a Steam page, Steam adds reviews.
+  // Screenshots come from RAWG (personal key or built-in proxy); IGDB stays primary for all other data.
+  useEffect(() => {
+    setRawgShots([]);
+    if ((routeRawgId && dataSource === "rawg") || !rawgLookupTitle) return;
+    let off = false;
+    (async () => {
+      try {
+        const hits = await rawgSearch(rKey, tidy(rawgLookupTitle));
+        if (off || hits.length === 0) return;
+        const target = normTitle(rawgLookupTitle);
+        const best =
+          hits.find((h) => normTitle(h.name) === target) ??
+          hits.find((h) => target && normTitle(h.name).includes(target)) ??
+          hits[0];
+        const rg = await rawgGame(rKey, best.id);
+        if (!off && rg.screenshots.length > 0) {
+          setRawgShots(rg.screenshots);
+        }
+      } catch {
+        // Silently fall back to IGDB/Steam screenshots.
+      }
+    })();
+    return () => {
+      off = true;
+    };
+  }, [rKey, routeRawgId, dataSource, rawgLookupTitle, artTick]);
+
+  // IGDB/RAWG details work for any store. If the game also has a Steam page (directly or via title lookup),
+  // Steam adds its official transparent logo, hero banner, and reviews — no extra key needed.
   const igdbSteam = igdb?.stores.find((s) => s.store === "steam" && s.appId)?.appId;
-  const steamId = game ? steamIdFor(game) : appId ?? (igdbSteam ? Number(igdbSteam) : undefined);
+  const directSteamId = game ? steamIdFor(game) : appId ?? (igdbSteam ? Number(igdbSteam) : undefined);
+  const steamId = directSteamId ?? fallbackSteamId;
+
+  useEffect(() => {
+    setFallbackSteamId(undefined);
+    if (directSteamId || !igdb?.name) return;
+    let off = false;
+    findSteamApp(igdb.name)
+      .then((id) => !off && id && setFallbackSteamId(id))
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, [directSteamId, igdb?.name]);
   const art = game ? artFor(game) : null;
   const sassets = useSteamAssets(steamId ? [steamId] : []);
   const sa = steamId ? sassets[steamId] : undefined;
 
   useEffect(() => {
     setIgdb(null);
-    if (!keys || !igdbId) return;
+    setDataSource(null);
     let off = false;
-    igdbGame(keys, igdbId)
-      .then((g) => !off && setIgdb(g))
-      .catch(() => {});
+    if (routeRawgId) {
+      rawgGame(rKey, routeRawgId)
+        .then((g) => {
+          if (!off) {
+            setIgdb(g);
+            setDataSource("rawg");
+          }
+        })
+        .catch(() => {});
+    } else if (igdbId) {
+      igdbGame(keys, igdbId)
+        .then((g) => {
+          if (!off) {
+            setIgdb(g);
+            setDataSource("igdb");
+          }
+        })
+        .catch(() => {});
+    }
     return () => {
       off = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [igdbId, settings.igdbClientId, settings.igdbClientSecret]);
+  }, [igdbId, routeRawgId, settings.igdbClientId, settings.igdbClientSecret, settings.rawgKey]);
 
   useEffect(() => {
     setDetails(null);
@@ -86,7 +160,7 @@ export default function GamePage({
     return () => window.removeEventListener("keydown", onKey);
   }, [shot]);
 
-  if (!game && !appId && !routeIgdbId) {
+  if (!game && !appId && !routeIgdbId && !routeRawgId) {
     return (
       <div className="page-pad stub">
         <h1>Game not found</h1>
@@ -101,21 +175,61 @@ export default function GamePage({
   const publishers = details?.publishers ?? [];
   const releaseDate = igdb?.releaseDate || details?.releaseDate || "";
   const genres = igdb?.genres.length ? igdb.genres : details?.genres ?? [];
-  const shots = igdb?.screenshots.length ? igdb.screenshots : details?.screenshots ?? [];
+  const shots =
+    dataSource === "rawg" && igdb?.screenshots.length
+      ? igdb.screenshots
+      : rawgShots.length > 0
+      ? rawgShots
+      : igdb?.screenshots.length
+      ? igdb.screenshots
+      : details?.screenshots ?? [];
+
+  // For store-only pages (RAWG / IGDB / Steam), fetch transparent logo & hero from SteamGridDB
+  // so games without a Steam store page (e.g. Control Resonant) still get crisp logos.
+  useEffect(() => {
+    setStoreSgdb(null);
+    if (game) return;
+    const lookupTitle = igdb?.name ?? details?.name;
+    if (!lookupTitle) return;
+    const cacheId = routeRawgId
+      ? `rawg:${routeRawgId}`
+      : routeIgdbId
+      ? `igdb:${routeIgdbId}`
+      : steamId
+      ? `steam:${steamId}`
+      : null;
+    if (!cacheId) return;
+    let off = false;
+    sgdbAssets(sgdbKey, cacheId, lookupTitle, steamId)
+      .then((a) => !off && setStoreSgdb(a))
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, [game, sgdbKey, igdb?.name, details?.name, routeRawgId, routeIgdbId, steamId, artTick]);
+
+  useEffect(() => {
+    setAboutExpanded(false);
+  }, [gameId, appId, routeIgdbId, routeRawgId]);
 
   const heroList = [
-    ...(art ? art.hero : [...one(sa?.hero), ...(steamId ? heroUrls(steamId) : [])]),
+    ...(art
+      ? art.hero
+      : [...one(storeSgdb?.hero), ...one(sa?.hero), ...(steamId ? heroUrls(steamId) : [])]),
     ...one(igdb?.hero),
     ...(shots[0] ? [shots[0].full] : []),
     ...one(details?.headerImage),
   ];
-  const logoList = art ? art.logo : [...one(sa?.logo), ...(steamId ? logoUrls(steamId) : [])];
+  const logoList = art
+    ? art.logo
+    : [...one(storeSgdb?.logo), ...one(sa?.logo), ...(steamId ? logoUrls(steamId) : [])];
+  const longAbout = description.length > 260;
 
   const reviews =
     details && details.reviewDesc && details.totalReviews > 0
       ? `${details.reviewDesc} (${details.totalReviews.toLocaleString()} reviews)`
       : igdb?.rating
-      ? `IGDB rating ${igdb.rating}/100 (${igdb.ratingCount.toLocaleString()} ratings)`
+      ? `${dataSource === "rawg" ? "RAWG rating" : "IGDB rating"} ${igdb.rating}/100 (${igdb.ratingCount.toLocaleString()} ratings)`
       : null;
 
   // Stores that sell the game. Steam is added if we know its page but IGDB did not list it.
@@ -184,11 +298,24 @@ export default function GamePage({
         {detailsError && !igdb && (
           <p className="hint">Store details are not available right now: {detailsError}</p>
         )}
-        {!keys && game && !steamId && (
-          <p className="hint">Connect IGDB in Settings to get descriptions and artwork for games from any store.</p>
+        {!keys && !rKey && game && !steamId && (
+          <p className="hint">Connect RAWG or IGDB in Settings to get descriptions and artwork for games from any store.</p>
         )}
 
-        {description && <p className="about">{description}</p>}
+        {description && (
+          <div className="about-wrap">
+            <p className={"about" + (longAbout && !aboutExpanded ? " clamped" : "")}>{description}</p>
+            {longAbout && (
+              <button
+                className="more-btn"
+                aria-expanded={aboutExpanded}
+                onClick={() => setAboutExpanded((v) => !v)}
+              >
+                {aboutExpanded ? "Show less" : "See more"}
+              </button>
+            )}
+          </div>
+        )}
 
         <dl className="facts">
           {game && (
@@ -220,7 +347,6 @@ export default function GamePage({
           </>
         )}
 
-        {igdb && <p className="hint credit">Game data from IGDB.com</p>}
       </div>
 
       {shot && (

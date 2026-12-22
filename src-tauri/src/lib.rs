@@ -1,8 +1,11 @@
 mod database;
+mod gdrive;
+mod google_auth;
 mod identification;
 mod igdb;
 mod imgstats;
 mod ludusavi;
+mod rawg;
 mod scan;
 mod sgdb;
 mod steam;
@@ -122,10 +125,22 @@ async fn remove_uninstalled(state: State<'_, Db>) -> Result<u64, String> {
     database::remove_uninstalled(&state.pool).await.map_err(err)
 }
 
-/// Hands a link like steam://rungameid/123 to Windows, which opens the right program.
+/// Hands a link like steam://rungameid/123 or https://... to Windows.
+/// For HTTP(S) URLs (such as Google OAuth with long query strings), `rundll32 url.dll,FileProtocolHandler`
+/// opens the default browser reliably without `explorer.exe` falling back to Documents.
 fn open_uri(uri: &str) -> Result<(), String> {
     #[cfg(windows)]
-    let result = Command::new("explorer").arg(uri).spawn();
+    let result = {
+        use std::os::windows::process::CommandExt;
+        if uri.starts_with("https://") || uri.starts_with("http://") {
+            Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", uri])
+                .creation_flags(0x0800_0000)
+                .spawn()
+        } else {
+            Command::new("explorer").arg(uri).spawn()
+        }
+    };
     #[cfg(not(windows))]
     let result = Command::new("xdg-open").arg(uri).spawn();
     result.map(|_| ()).map_err(err)
@@ -470,7 +485,56 @@ async fn steam_search(term: String) -> Result<Vec<steam::Capsule>, String> {
         .collect())
 }
 
-/// Finds the Steam page for a game from another store, by exact title match.
+fn numeral_norm(s: &str) -> String {
+    let cleaned = steam::clean_title(s);
+    cleaned
+        .split_whitespace()
+        .map(|w| match w.to_ascii_lowercase().as_str() {
+            "ii" => "2".to_string(),
+            "iii" => "3".to_string(),
+            "iv" => "4".to_string(),
+            "v" => "5".to_string(),
+            "vi" => "6".to_string(),
+            _ => steam::normalize(w),
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn match_steam_result(title: &str, items: Vec<steam::Capsule>) -> Option<u64> {
+    let norm = steam::normalize(title);
+    let clean_norm = steam::normalize(&steam::clean_title(title));
+    let num_norm = numeral_norm(title);
+    let usable: Vec<steam::Capsule> = items
+        .into_iter()
+        .filter(|c| !steam::is_noise(&c.name))
+        .collect();
+    if let Some(c) = usable.iter().find(|c| steam::normalize(&c.name) == norm) {
+        return Some(c.id);
+    }
+    if let Some(c) = usable
+        .iter()
+        .find(|c| steam::normalize(&steam::clean_title(&c.name)) == clean_norm)
+    {
+        return Some(c.id);
+    }
+    if !num_norm.is_empty() {
+        if let Some(c) = usable.iter().find(|c| numeral_norm(&c.name) == num_norm) {
+            return Some(c.id);
+        }
+    }
+    // Edition/subtitle fallback: "Grand Theft Auto V" -> "Grand Theft Auto V Enhanced",
+    // "Skyrim" -> "Skyrim Special Edition".
+    usable
+        .iter()
+        .find(|c| {
+            let cn = steam::normalize(&steam::clean_title(&c.name));
+            cn.starts_with(&clean_norm) && cn.len() <= clean_norm.len() + 18
+        })
+        .map(|c| c.id)
+}
+
+/// Finds the Steam page for a game from another store (smart edition + numeral matching).
 /// The answer (including "no match") is remembered for 30 days.
 #[tauri::command]
 async fn find_steam_app(state: State<'_, Db>, title: String) -> Result<Option<u64>, String> {
@@ -478,7 +542,7 @@ async fn find_steam_app(state: State<'_, Db>, title: String) -> Result<Option<u6
     if norm.is_empty() {
         return Ok(None);
     }
-    let key = format!("resolve:{norm}");
+    let key = format!("resolve2:{norm}");
     let cached = database::cache_get(&state.pool, &key, 30 * DAY).await;
     if let Some(hit) = cached {
         return Ok(hit.parse::<u64>().ok().filter(|n| *n > 0));
@@ -489,10 +553,7 @@ async fn find_steam_app(state: State<'_, Db>, title: String) -> Result<Option<u6
         &[("term", title.as_str()), ("l", "english"), ("cc", "US")],
     )
     .await?;
-    let found = steam::parse_search(&root)
-        .into_iter()
-        .find(|c| steam::normalize(&c.name) == norm)
-        .map(|c| c.id);
+    let found = match_steam_result(&title, steam::parse_search(&root));
 
     let _ = database::cache_put(&state.pool, &key, &found.unwrap_or(0).to_string()).await;
     Ok(found)
@@ -507,7 +568,7 @@ fn open_store_page(app_id: u64) -> Result<(), String> {
 
 #[tauri::command]
 async fn sgdb_search(api_key: String, term: String) -> Result<Vec<sgdb::SgdbGame>, String> {
-    if api_key.trim().is_empty() || term.trim().chars().count() < 2 {
+    if term.trim().chars().count() < 2 {
         return Ok(Vec::new());
     }
     sgdb::search(api_key.trim(), term.trim()).await
@@ -576,6 +637,25 @@ async fn sgdb_cover(
         return Ok(if hit.is_empty() { None } else { Some(hit) });
     }
     let found = sgdb::cover(api_key.trim(), &title, Some(app_id)).await?;
+    let _ = database::cache_put(&state.pool, &key, found.as_deref().unwrap_or("")).await;
+    Ok(found)
+}
+
+/// Portrait cover for any catalogue game (RAWG, IGDB, or non-Steam) from SteamGridDB.
+#[tauri::command]
+async fn sgdb_cover_title(
+    state: State<'_, Db>,
+    api_key: String,
+    cache_key: String,
+    title: String,
+    steam_app_id: Option<u64>,
+) -> Result<Option<String>, String> {
+    let key = format!("sgdbcover2:{cache_key}");
+    let cached = database::cache_get(&state.pool, &key, 30 * DAY).await;
+    if let Some(hit) = cached {
+        return Ok(if hit.is_empty() { None } else { Some(hit) });
+    }
+    let found = sgdb::cover(api_key.trim(), &title, steam_app_id).await?;
     let _ = database::cache_put(&state.pool, &key, found.as_deref().unwrap_or("")).await;
     Ok(found)
 }
@@ -665,13 +745,56 @@ async fn steam_assets(
     Ok(out)
 }
 
-/// The small icon Steam shows in its own library list, enlarged smoothly.
+fn steam_ico_index() -> &'static Vec<(std::path::PathBuf, Vec<f32>)> {
+    static INDEX: std::sync::OnceLock<Vec<(std::path::PathBuf, Vec<f32>)>> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        scan::steam_ico_files()
+            .into_iter()
+            .filter_map(|p| {
+                let bytes = std::fs::read(&p).ok()?;
+                let sig = imgstats::tiny(&bytes)?;
+                Some((p, sig))
+            })
+            .collect()
+    })
+}
+
+/// Exact official Steam icon for this game:
+/// 1. Reads the exact 256x256 `.ico` recorded in Steam's Start Menu / Desktop `.url` shortcut.
+/// 2. Falls back to a strict visual match (`< 0.05`) against `steam/games/*.ico` (prevents wrong-game matches).
+/// 3. Otherwise falls back to Steam's own local thumbnail.
 #[tauri::command]
 fn steam_local_icon(app_id: u64) -> Result<Option<String>, String> {
-    let Some(path) = scan::steam_icon_file(&app_id.to_string()) else {
+    let app_str = app_id.to_string();
+    if let Some(ico_path) = scan::steam_shortcut_icon(&app_str) {
+        if let Ok(ico_bytes) = std::fs::read(ico_path) {
+            if let Some(url) = imgstats::upscale_data_url(&ico_bytes) {
+                return Ok(Some(url));
+            }
+        }
+    }
+    let Some(path) = scan::steam_icon_file(&app_str) else {
         return Ok(None);
     };
     let bytes = std::fs::read(path).map_err(err)?;
+    if let Some(target_sig) = imgstats::tiny(&bytes) {
+        let mut best: Option<(f32, &std::path::PathBuf)> = None;
+        for (ico_path, ico_sig) in steam_ico_index() {
+            let d = imgstats::sig_diff(&target_sig, ico_sig);
+            if best.as_ref().map_or(true, |(b, _)| d < *b) {
+                best = Some((d, ico_path));
+            }
+        }
+        if let Some((d, ico_path)) = best {
+            if d < 0.05 {
+                if let Ok(ico_bytes) = std::fs::read(ico_path) {
+                    if let Some(url) = imgstats::upscale_data_url(&ico_bytes) {
+                        return Ok(Some(url));
+                    }
+                }
+            }
+        }
+    }
     Ok(imgstats::upscale_data_url(&bytes))
 }
 
@@ -680,7 +803,8 @@ fn steam_local_icon(app_id: u64) -> Result<Option<String>, String> {
 fn igdb_creds(id: &str, secret: &str) -> Result<(String, String), String> {
     let (id, secret) = (id.trim(), secret.trim());
     if id.is_empty() || secret.is_empty() {
-        return Err("Add your IGDB (Twitch) Client ID and Secret in Settings > Integrations.".into());
+        // Empty credentials route through Cinder's built-in Vercel proxy.
+        return Ok((String::new(), String::new()));
     }
     Ok((id.to_string(), secret.to_string()))
 }
@@ -818,6 +942,7 @@ fn open_store_link(url: String) -> Result<(), String> {
                             | "store.epicgames.com"
                             | "www.epicgames.com"
                             | "www.gog.com"
+                            | "rawg.io"
                             | "gog.com"
                     ) || h.ends_with(".itch.io")
                         || h == "itch.io"
@@ -1023,6 +1148,183 @@ async fn saves_run(state: State<'_, Db>, game_id: String, action: String) -> Res
     .map_err(err)?
 }
 
+// ---------- RAWG ----------
+
+fn rawg_key(api_key: &str) -> Result<String, String> {
+    // Empty key routes through Cinder's built-in Vercel proxy.
+    Ok(api_key.trim().to_string())
+}
+
+#[tauri::command]
+async fn rawg_check(api_key: String) -> Result<(), String> {
+    let key = rawg_key(&api_key)?;
+    rawg::check(&key).await
+}
+
+/// Ranked lists for the Catalogue (cached 6 hours to conserve the free 20k/month quota).
+#[tauri::command]
+async fn rawg_lists(state: State<'_, Db>, api_key: String) -> Result<igdb::IgdbLists, String> {
+    let key = rawg_key(&api_key)?;
+    let ckey = "rawg:lists:v1".to_string();
+    if let Some(hit) = database::cache_get(&state.pool, &ckey, 6 * HOUR).await {
+        if let Ok(l) = serde_json::from_str::<igdb::IgdbLists>(&hit) {
+            return Ok(l);
+        }
+    }
+    match rawg::lists(&key, database::now()).await {
+        Ok(lists) => {
+            let _ = database::cache_put(&state.pool, &ckey, &serde_json::to_string(&lists).map_err(err)?).await;
+            Ok(lists)
+        }
+        Err(e) => {
+            if let Some(old) = database::cache_get(&state.pool, &ckey, i64::MAX).await {
+                if let Ok(l) = serde_json::from_str::<igdb::IgdbLists>(&old) {
+                    return Ok(l);
+                }
+            }
+            Err(e)
+        }
+    }
+}
+
+#[tauri::command]
+async fn rawg_search(api_key: String, term: String) -> Result<Vec<igdb::IgdbCard>, String> {
+    let key = rawg_key(&api_key)?;
+    rawg::search(&key, &term).await
+}
+
+#[tauri::command]
+async fn rawg_game(state: State<'_, Db>, api_key: String, rawg_id: u64) -> Result<igdb::IgdbGame, String> {
+    let key = rawg_key(&api_key)?;
+    let ckey = format!("rawg:game:{rawg_id}");
+    if let Some(hit) = database::cache_get(&state.pool, &ckey, 7 * DAY).await {
+        if let Ok(g) = serde_json::from_str::<igdb::IgdbGame>(&hit) {
+            return Ok(g);
+        }
+    }
+    let game = rawg::game(&key, rawg_id).await?;
+    let _ = database::cache_put(&state.pool, &ckey, &serde_json::to_string(&game).map_err(err)?).await;
+    Ok(game)
+}
+
+#[tauri::command]
+async fn clear_integration_cache(state: State<'_, Db>, scope: String) -> Result<u64, String> {
+    let prefixes: &[&str] = match scope.as_str() {
+        "sgdb" => &["sgdb4:", "sgdbcover2:", "sassets:", "hero2:", "stats:"],
+        "rawg" => &["rawg:"],
+        "igdb" => &["igdb:", "igdbart:", "igdbid:"],
+        _ => return Err("Unknown integration cache scope.".into()),
+    };
+    database::cache_clear_prefixes(&state.pool, prefixes)
+        .await
+        .map_err(err)
+}
+
+#[tauri::command]
+async fn google_status(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
+    Ok(google_auth::status(&state.pool).await)
+}
+
+#[tauri::command]
+async fn google_save_client(
+    state: State<'_, Db>,
+    client_id: String,
+    client_secret: Option<String>,
+) -> Result<google_auth::GoogleStatus, String> {
+    google_auth::save_client(&state.pool, &client_id, client_secret.as_deref()).await
+}
+
+#[tauri::command]
+async fn google_sign_in(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
+    let st = google_auth::sign_in(&state.pool, |url| open_uri(url)).await?;
+    let _ = google_auth::sync_profile_defaults(&state.pool, &state.data_dir).await;
+    Ok(st)
+}
+
+#[tauri::command]
+async fn google_sync_profile(state: State<'_, Db>) -> Result<database::LocalProfile, String> {
+    google_auth::sync_profile_defaults(&state.pool, &state.data_dir).await
+}
+
+#[tauri::command]
+async fn google_sign_out(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
+    google_auth::sign_out(&state.pool).await
+}
+
+#[tauri::command]
+async fn drive_game_status(state: State<'_, Db>, game_id: String) -> Result<gdrive::DriveGameStatus, String> {
+    let game = database::get_game(&state.pool, &game_id).await.map_err(err)?;
+    let key = game.canonical_game_id.as_deref().unwrap_or(&game.id);
+    Ok(gdrive::game_status(&state.pool, &game.title, key).await)
+}
+
+#[tauri::command]
+async fn drive_backup_game(state: State<'_, Db>, game_id: String) -> Result<gdrive::CloudManifest, String> {
+    let game = database::get_game(&state.pool, &game_id).await.map_err(err)?;
+    let saved = database::get_setting(&state.pool, "ludusavi_path").await.map_err(err)?;
+    let located = tauri::async_runtime::spawn_blocking(move || ludusavi::locate(saved.as_deref()))
+        .await
+        .map_err(err)?;
+    let Some((tool, _)) = located else {
+        return Err("Ludusavi is needed to collect this game's save files. Set it up in Settings > Saves.".into());
+    };
+    let dir = saves_dir(&state).await?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let config = state.data_dir.join("ludusavi-config");
+    let pre = state.data_dir.join("saves-pre-restore");
+    let steam_id = (game.source == "steam").then(|| game.source_id.clone());
+    let title = game.title.clone();
+    let dir_for_run = dir.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || {
+        ludusavi::perform(Path::new(&tool), &config, &dir_for_run, &pre, &title, steam_id.as_deref(), "backup")
+    })
+    .await
+    .map_err(err)??;
+    if !run.found {
+        return Err(run.message.unwrap_or_else(|| "No save files found for this game yet.".into()));
+    }
+    let backup_folder = dir.join(&run.name);
+    let key = game.canonical_game_id.as_deref().unwrap_or(&game.id);
+    gdrive::upload_backup(&state.pool, &game.title, key, &run.name, &backup_folder).await
+}
+
+#[tauri::command]
+async fn drive_restore_game(state: State<'_, Db>, game_id: String) -> Result<gdrive::CloudManifest, String> {
+    let game = database::get_game(&state.pool, &game_id).await.map_err(err)?;
+    let saved = database::get_setting(&state.pool, "ludusavi_path").await.map_err(err)?;
+    let located = tauri::async_runtime::spawn_blocking(move || ludusavi::locate(saved.as_deref()))
+        .await
+        .map_err(err)?;
+    let Some((tool, _)) = located else {
+        return Err("Ludusavi is needed to restore this game's save files. Set it up in Settings > Saves.".into());
+    };
+    let dir = saves_dir(&state).await?;
+    std::fs::create_dir_all(&dir).map_err(err)?;
+    let key = game.canonical_game_id.as_deref().unwrap_or(&game.id);
+    // Download & safely extract into a staging folder under saves_dir/<ludusavi_name>.
+    let temp = dir.join(format!(".cinder-dl-{}", uuid::Uuid::new_v4().simple()));
+    let manifest = gdrive::download_backup(&state.pool, &game.title, key, &temp).await?;
+    let target = dir.join(&manifest.ludusavi_name);
+    if target.exists() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    std::fs::rename(&temp, &target).map_err(err)?;
+
+    let config = state.data_dir.join("ludusavi-config");
+    let pre = state.data_dir.join("saves-pre-restore");
+    let steam_id = (game.source == "steam").then(|| game.source_id.clone());
+    let title = game.title.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || {
+        ludusavi::perform(Path::new(&tool), &config, &dir, &pre, &title, steam_id.as_deref(), "restore")
+    })
+    .await
+    .map_err(err)??;
+    if !run.found {
+        return Err(run.message.unwrap_or_else(|| "Could not restore the downloaded backup.".into()));
+    }
+    Ok(manifest)
+}
+
 #[tauri::command]
 fn update_status(app: tauri::AppHandle) -> updater::UpdateStatus {
     updater::status(&app)
@@ -1089,6 +1391,7 @@ pub fn run() {
             sgdb_search,
             sgdb_assets,
             sgdb_cover,
+            sgdb_cover_title,
             image_stats,
             best_hero,
             steam_assets,
@@ -1102,6 +1405,11 @@ pub fn run() {
             igdb_search,
             igdb_game,
             igdb_art,
+            rawg_check,
+            rawg_lists,
+            rawg_search,
+            rawg_game,
+            clear_integration_cache,
             open_store_link,
             pick_image,
             save_profile_image,
@@ -1112,10 +1420,57 @@ pub fn run() {
             saves_pick_dir,
             saves_pick_tool,
             saves_run,
+            google_status,
+            google_save_client,
+            google_sign_in,
+            google_sync_profile,
+            google_sign_out,
+            drive_game_status,
+            drive_backup_game,
+            drive_restore_game,
             update_status,
             update_check,
             update_install
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cinder");
+}
+
+#[cfg(test)]
+mod match_tests {
+    use super::*;
+
+    fn cap(id: u64, name: &str) -> steam::Capsule {
+        steam::Capsule {
+            id,
+            name: name.into(),
+            header: String::new(),
+        }
+    }
+
+    #[test]
+    fn matches_editions_and_roman_numerals_for_steam_covers() {
+        assert_eq!(
+            match_steam_result("Grand Theft Auto V", vec![cap(3240220, "Grand Theft Auto V Enhanced")]),
+            Some(3240220)
+        );
+        assert_eq!(
+            match_steam_result(
+                "The Elder Scrolls V: Skyrim",
+                vec![cap(489830, "The Elder Scrolls V: Skyrim Special Edition")]
+            ),
+            Some(489830)
+        );
+        assert_eq!(
+            match_steam_result("Titan Quest 2", vec![cap(1154030, "Titan Quest II")]),
+            Some(1154030)
+        );
+        assert_eq!(
+            match_steam_result(
+                "BioShock Infinite",
+                vec![cap(214933, "BioShock Infinite - Soundtrack"), cap(8870, "BioShock Infinite")]
+            ),
+            Some(8870)
+        );
+    }
 }

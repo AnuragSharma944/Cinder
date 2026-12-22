@@ -27,6 +27,18 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: Fetch verified Ludusavi sidecar
+        shell: pwsh
+        run: |
+          $url = "https://github.com/mtkennerly/ludusavi/releases/download/v0.31.0/ludusavi-v0.31.0-win64.zip"
+          $expected = "f47a8ad8c708f01d2eb124704973beffab205e292f5287a10fc4a101f8d68706"
+          Invoke-WebRequest -Uri $url -OutFile ludusavi.zip
+          $actual = (Get-FileHash ludusavi.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "Ludusavi SHA256 mismatch: $actual" }
+          Expand-Archive -Path ludusavi.zip -DestinationPath ludusavi-ext -Force
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item ludusavi-ext/ludusavi.exe src-tauri/binaries/ludusavi-x86_64-pc-windows-msvc.exe -Force
+
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
 

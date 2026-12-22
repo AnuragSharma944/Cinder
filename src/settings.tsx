@@ -15,6 +15,7 @@ export interface Settings {
   reduceMotion: boolean;
   autoCheckUpdates: boolean;
   sgdbKey: string; // SteamGridDB API key for covers, icons, and logos
+  rawgKey: string; // RAWG.io API key: games from every store (no Twitch needed)
   igdbClientId: string; // IGDB (Twitch) credentials: games from every store
   igdbClientSecret: string;
   profileName: string;
@@ -29,6 +30,7 @@ const DEFAULTS: Settings = {
   reduceMotion: false,
   autoCheckUpdates: true,
   sgdbKey: "",
+  rawgKey: "",
   igdbClientId: "",
   igdbClientSecret: "",
   profileName: "Player",

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 const API: &str = "https://api.igdb.com/v4";
 const TOKEN_URL: &str = "https://id.twitch.tv/oauth2/token";
 const IMAGES: &str = "https://images.igdb.com/igdb/image/upload";
+pub const PROXY: &str = "https://cinder-api-lilac.vercel.app";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -168,20 +169,33 @@ async fn token(id: &str, secret: &str, force: bool) -> Result<String, String> {
     Ok(value)
 }
 
-/// One IGDB query (Apicalypse text). Retries once on an expired token or a rate-limit reply.
+/// One IGDB query (Apicalypse text). When credentials are empty, routes through
+/// Cinder's Vercel proxy so users need zero API keys.
 async fn query(id: &str, secret: &str, endpoint: &str, body: &str) -> Result<Value, String> {
     let client = http()?;
+    let use_proxy = id.trim().is_empty() || secret.trim().is_empty();
     for attempt in 0..3 {
-        let tok = token(id, secret, attempt == 1).await?;
         throttle().await;
-        let resp = client
-            .post(format!("{API}/{endpoint}"))
-            .header("Client-ID", id)
-            .bearer_auth(&tok)
-            .body(body.to_string())
-            .send()
-            .await
-            .map_err(|e| e.to_string())?;
+        let resp = if use_proxy {
+            client
+                .post(format!("{PROXY}/api/igdb"))
+                .query(&[("endpoint", endpoint)])
+                .header("content-type", "text/plain")
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            let tok = token(id, secret, attempt == 1).await?;
+            client
+                .post(format!("{API}/{endpoint}"))
+                .header("Client-ID", id)
+                .bearer_auth(&tok)
+                .body(body.to_string())
+                .send()
+                .await
+                .map_err(|e| e.to_string())?
+        };
         let status = resp.status();
         if status.as_u16() == 401 && attempt == 0 {
             continue;

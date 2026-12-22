@@ -1,6 +1,18 @@
 import { useEffect, useState, type ReactElement } from "react";
-import { igdbCheck, igdbKeys } from "../lib/igdb";
+import { clearIntegrationCache } from "../lib/api";
+import { clearSteamAssetsCache } from "../lib/steamAssets";
+import {
+  googleSaveClient,
+  googleSignIn,
+  googleSignOut,
+  googleStatus,
+  type GoogleStatus,
+} from "../lib/google";
+import { igdbCheck, igdbKeys, openStoreLink } from "../lib/igdb";
+import { rawgCheck, rawgKey } from "../lib/rawg";
 import { savesPickDir, savesPickTool, savesStatus, type SavesStatus } from "../lib/saves";
+import { useLibrary } from "../library";
+import { useProfile } from "../profile";
 import { useSettings, type GlassMode } from "../settings";
 import { useUpdates } from "../updates";
 import type { SettingsSection } from "../types";
@@ -47,10 +59,18 @@ const UpdatesIcon = () => (
   </svg>
 );
 
+const AccountIcon = () => (
+  <svg {...svg}>
+    <circle cx="12" cy="8.5" r="4" />
+    <path d="M5 20a7 7 0 0 1 14 0" />
+  </svg>
+);
+
 const SECTIONS: { id: Section; label: string; icon: () => ReactElement; color: string }[] = [
   { id: "appearance", label: "Appearance", icon: AppearanceIcon, color: "#64a8ff" },
   { id: "integrations", label: "Integrations", icon: IntegrationsIcon, color: "#d58cff" },
   { id: "saves", label: "Saves", icon: SavesIcon, color: "#5be08a" },
+  { id: "account", label: "Account", icon: AccountIcon, color: "#7a8cff" },
   { id: "updates", label: "Updates", icon: UpdatesIcon, color: "#38d9f5" },
 ];
 
@@ -148,8 +168,24 @@ function Appearance() {
 
 function Integrations() {
   const { settings, update } = useSettings();
+  const { refreshArt } = useLibrary();
   const [draft, setDraft] = useState(settings.sgdbKey);
   const [saved, setSaved] = useState(false);
+  const [status, setStatus] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
+  const refresh = async () => {
+    setRefreshing(true);
+    try {
+      const n = await clearIntegrationCache("sgdb");
+      refreshArt("sgdb");
+      setStatus(`Cleared ${n} cached artwork items. Refreshing covers, heroes, logos, and icons...`);
+    } catch (e) {
+      setStatus(String(e instanceof Error ? e.message : e));
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   return (
     <>
@@ -176,6 +212,7 @@ function Integrations() {
               onChange={(e) => {
                 setDraft(e.target.value);
                 setSaved(false);
+                setStatus(null);
               }}
             />
             <button
@@ -184,9 +221,13 @@ function Integrations() {
               onClick={() => {
                 update({ sgdbKey: draft.trim() });
                 setSaved(true);
+                setStatus(null);
               }}
             >
               Save
+            </button>
+            <button className="glass pill" disabled={refreshing} onClick={refresh}>
+              {refreshing ? "Refreshing..." : "Refresh artwork"}
             </button>
             {settings.sgdbKey && (
               <button
@@ -195,6 +236,7 @@ function Integrations() {
                   update({ sgdbKey: "" });
                   setDraft("");
                   setSaved(false);
+                  setStatus(null);
                 }}
               >
                 Remove
@@ -202,22 +244,118 @@ function Integrations() {
             )}
           </div>
           <p className="hint" role="status">
-            {saved
-              ? "Saved. Artwork will start loading in the background."
-              : settings.sgdbKey
-              ? "A key is saved."
-              : "No key saved."}
+            {status ??
+              (saved
+                ? "Saved. Artwork will start loading in the background."
+                : settings.sgdbKey
+                ? "Using your personal key."
+                : "Using built-in Cinder Cloud (no key needed).")}
           </p>
         </div>
       </section>
 
+      <RawgCard />
       <IgdbCard />
     </>
   );
 }
 
+function RawgCard() {
+  const { settings, update } = useSettings();
+  const [draft, setDraft] = useState(settings.rawgKey);
+  const [status, setStatus] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const saved = settings.rawgKey === draft.trim();
+
+  const save = () => {
+    update({ rawgKey: draft.trim() });
+    setStatus("Saved. Catalogue and search will now use RAWG.");
+  };
+  const test = async () => {
+    const key = draft.trim();
+    if (!key) {
+      setStatus("Enter your RAWG API key first.");
+      return;
+    }
+    setBusy(true);
+    setStatus("Checking...");
+    try {
+      await rawgCheck(key);
+      setStatus("Connected. RAWG accepted this API key.");
+    } catch (e) {
+      setStatus(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const n = await clearIntegrationCache("rawg");
+      setStatus(`Cleared ${n} cached RAWG items. Open Catalogue or a game page to refresh.`);
+    } catch (e) {
+      setStatus(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <section className="glass panel igdb-card" aria-labelledby="rawg-h">
+      <div className="row last stack">
+        <div>
+          <h2 id="rawg-h">RAWG (games from every store)</h2>
+          <p className="hint">
+            Recommended quick setup — no Twitch 2FA required. Get a free API key at rawg.io/apidocs to browse,
+            search, and view details for games across Steam, Epic, GOG, and more. Free tier includes 20,000
+            requests/month; Cinder caches lists and game pages locally to save quota.
+          </p>
+        </div>
+        <div className="key-row">
+          <input
+            className="glass field wide"
+            type="password"
+            placeholder="Paste your RAWG API key"
+            aria-labelledby="rawg-h"
+            spellCheck={false}
+            autoComplete="off"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+          />
+          <button className="glass pill" onClick={save} disabled={saved}>Save</button>
+          <button className="glass pill" onClick={test} disabled={busy}>Test connection</button>
+          <button className="glass pill" onClick={refresh} disabled={busy}>Refresh data</button>
+          {settings.rawgKey && (
+            <button
+              className="glass pill"
+              onClick={() => {
+                update({ rawgKey: "" });
+                setDraft("");
+                setStatus("Removed.");
+              }}
+            >
+              Remove
+            </button>
+          )}
+        </div>
+        <p className="hint" role="status">
+          {status ?? (rawgKey(settings) ? "Using your personal API key." : "Using built-in Cinder Cloud (no key needed).")}
+        </p>
+        <p className="hint">
+          Game data from{" "}
+          <button className="credit-link" onClick={() => openStoreLink("https://rawg.io")}>
+            RAWG.io
+          </button>
+          . Key is kept on this PC only.
+        </p>
+      </div>
+    </section>
+  );
+}
+
 function IgdbCard() {
   const { settings, update } = useSettings();
+  const { refreshArt } = useLibrary();
   const [id, setId] = useState(settings.igdbClientId);
   const [secret, setSecret] = useState(settings.igdbClientSecret);
   const [status, setStatus] = useState<string | null>(null);
@@ -239,6 +377,18 @@ function IgdbCard() {
     try {
       await igdbCheck(keys);
       setStatus("Connected. IGDB accepted these credentials.");
+    } catch (e) {
+      setStatus(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const refresh = async () => {
+    setBusy(true);
+    try {
+      const n = await clearIntegrationCache("igdb");
+      refreshArt("igdb");
+      setStatus(`Cleared ${n} cached IGDB items. Refreshing artwork and catalogue data...`);
     } catch (e) {
       setStatus(String(e instanceof Error ? e.message : e));
     } finally {
@@ -282,6 +432,7 @@ function IgdbCard() {
         <div className="key-row">
           <button className="glass pill" onClick={save} disabled={saved}>Save</button>
           <button className="glass pill" onClick={test} disabled={busy}>Test connection</button>
+          <button className="glass pill" onClick={refresh} disabled={busy}>Refresh artwork</button>
           {(settings.igdbClientId || settings.igdbClientSecret) && (
             <button
               className="glass pill"
@@ -296,7 +447,7 @@ function IgdbCard() {
             </button>
           )}
         </div>
-        <p className="hint" role="status">{status ?? (igdbKeys(settings) ? "Credentials are saved." : "Not connected.")}</p>
+        <p className="hint" role="status">{status ?? (igdbKeys(settings) ? "Using your personal credentials." : "Using built-in Cinder Cloud (no key needed).")}</p>
         <p className="hint">Game data from IGDB.com. Credentials are kept on this PC only.</p>
       </div>
     </section>
@@ -323,10 +474,8 @@ function SavesSettings() {
           <div>
             <h2 id="saves-set-h">Game save backups</h2>
             <p className="hint">
-              Cinder backs up and restores your game saves with Ludusavi, a free tool that knows where thousands of games
-              keep their saves. Choose a backup folder inside OneDrive, Dropbox, or Google Drive and your saves follow
-              you to other PCs: install the same games there, point Cinder at the same folder, and press Restore on
-              each game.
+              Cinder includes a built-in save engine so backups work out of the box with no extra install.
+              Sign in under Account to sync your saves to your own Google Drive, or pick any local folder below.
             </p>
           </div>
 
@@ -339,23 +488,17 @@ function SavesSettings() {
           </div>
 
           <div className="row-block">
-            <span className="label">Ludusavi</span>
-            <p className="hint" role="status">
+            <span className="label">Save engine</span>
+            <p className={"hint" + (status?.installed ? " ok" : "")} role="status">
               {status
                 ? status.installed
-                  ? `Found: ${status.version ?? "Ludusavi"} (${status.toolPath})`
-                  : "Not found on this PC."
+                  ? `Built-in engine ready (${status.version ?? "OK"})`
+                  : "Save engine not found in this build."
                 : "Checking..."}
             </p>
-            {status && !status.installed && (
-              <p className="hint">
-                Install it free (for example: <code>winget install mtkennerly.ludusavi</code>, or download it from
-                github.com/mtkennerly/ludusavi), then press Find again.
-              </p>
-            )}
             <div className="key-row">
-              <button className="glass pill" onClick={() => load(savesStatus)}>Find again</button>
-              <button className="glass pill" onClick={() => load(savesPickTool)}>Choose ludusavi.exe</button>
+              <button className="glass pill" onClick={() => load(savesStatus)}>Recheck</button>
+              <button className="glass pill" onClick={() => load(savesPickTool)}>Use custom engine</button>
             </div>
           </div>
 
@@ -375,9 +518,196 @@ function formatBytes(n: number): string {
   return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function AccountSettings() {
+  const { reload: reloadProfile } = useProfile();
+  const [status, setStatus] = useState<GoogleStatus | null>(null);
+  const [clientId, setClientId] = useState("");
+  const [clientSecret, setClientSecret] = useState("");
+  const [busy, setBusy] = useState<"save" | "signin" | "signout" | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    googleStatus()
+      .then((s) => {
+        setStatus(s);
+        setClientId(s.clientId);
+      })
+      .catch((e) => setError(String(e instanceof Error ? e.message : e)));
+  }, []);
+
+  const saveClient = async () => {
+    setError(null);
+    setMessage(null);
+    setBusy("save");
+    try {
+      const s = await googleSaveClient(clientId, clientSecret);
+      setStatus(s);
+      setClientSecret("");
+      setMessage(s.configured ? "OAuth client saved. Refresh token will be stored in Windows Credential Manager." : "OAuth client cleared.");
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const signIn = async () => {
+    setError(null);
+    setMessage("Finish signing in in your browser...");
+    setBusy("signin");
+    try {
+      const s = await googleSignIn();
+      setStatus(s);
+      await reloadProfile();
+      setMessage("Connected to Google. Your default name and avatar are synced (editable in Profile).");
+    } catch (e) {
+      setMessage(null);
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const signOut = async () => {
+    setError(null);
+    setMessage(null);
+    setBusy("signout");
+    try {
+      const s = await googleSignOut();
+      setStatus(s);
+      setMessage("Signed out. Saved session removed from Windows Credential Manager.");
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <>
+      <h1>Account</h1>
+
+      <section className="glass panel upd-hero" aria-labelledby="acct-h">
+        <div className="upd-hero-main">
+          {status?.signedIn && status.picture ? (
+            <img className="acct-avatar" src={status.picture} alt="" referrerPolicy="no-referrer" />
+          ) : (
+            <div className="upd-icon" style={{ color: "#7a8cff" }} aria-hidden="true">
+              <AccountIcon />
+            </div>
+          )}
+          <div className="upd-meta">
+            <h2 id="acct-h">
+              {status?.signedIn
+                ? status.name || status.email || "Google Account"
+                : "Google Drive Save Sync"}
+            </h2>
+            <p className={"hint" + (status?.signedIn ? " ok" : "")} role="status">
+              {status?.signedIn
+                ? status.email ?? "Connected"
+                : status?.configured
+                ? "Ready to sign in using your system browser"
+                : "Add your Google Desktop OAuth Client ID below to sign in"}
+            </p>
+          </div>
+        </div>
+        <div className="upd-hero-actions">
+          {status?.signedIn ? (
+            <button className="glass pill" disabled={busy !== null} onClick={signOut}>
+              {busy === "signout" ? "Signing out..." : "Sign out"}
+            </button>
+          ) : (
+            <button
+              className="glass pill primary"
+              disabled={busy !== null || !status?.configured}
+              onClick={signIn}
+            >
+              {busy === "signin" ? "Waiting..." : "Sign in with Google"}
+            </button>
+          )}
+        </div>
+      </section>
+
+      {status?.signedIn && (
+        <section className="glass panel upd-prefs" aria-label="Privacy note">
+          <div className="row last">
+            <div>
+              <span className="label">Data stays in your Google Drive</span>
+              <p className="hint">
+                Cinder uses the limited <code>drive.file</code> scope, so it can only access save files it
+                creates inside your own Drive. Cloud backup &amp; restore controls are coming in the next step.
+              </p>
+            </div>
+            <span className="upd-state on">
+              <i aria-hidden="true" />
+              Connected
+            </span>
+          </div>
+        </section>
+      )}
+
+      <section className="glass panel upd-prefs" aria-labelledby="oauth-h">
+        <div className="row last stack">
+          <div>
+            <h2 id="oauth-h">Google Desktop OAuth setup</h2>
+            <p className="hint">
+              One-time setup in Google Cloud Console: create a project, enable the Google Drive API, configure
+              the OAuth consent screen (scope <code>drive.file</code>), and create a <strong>Desktop app</strong>{" "}
+              OAuth Client ID. Your session token is stored securely in Windows Credential Manager (never in
+              plain text).
+            </p>
+          </div>
+          <div className="key-row">
+            <input
+              className="glass field wide"
+              placeholder="Client ID (....apps.googleusercontent.com)"
+              aria-label="Google OAuth Client ID"
+              spellCheck={false}
+              autoComplete="off"
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+            />
+            <input
+              className="glass field wide"
+              type="password"
+              placeholder={status?.hasSecret ? "Client Secret saved" : "Client Secret"}
+              aria-label="Google OAuth Client Secret"
+              spellCheck={false}
+              autoComplete="off"
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+            />
+          </div>
+          <div className="key-row">
+            <button className="glass pill" disabled={busy !== null} onClick={saveClient}>
+              {busy === "save" ? "Saving..." : "Save OAuth client"}
+            </button>
+          </div>
+          {message && <p className="hint ok" role="status">{message}</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+        </div>
+      </section>
+    </>
+  );
+}
+
 function UpdatesSettings() {
   const { settings, update } = useSettings();
   const { status, info, progress, busy, error, check, install } = useUpdates();
+  const [reloading, setReloading] = useState(false);
+
+  const reloadApp = async () => {
+    if (reloading) return;
+    setReloading(true);
+    clearSteamAssetsCache();
+    await Promise.allSettled([
+      clearIntegrationCache("sgdb"),
+      clearIntegrationCache("rawg"),
+      clearIntegrationCache("igdb"),
+    ]);
+    window.location.reload();
+  };
 
   const pct =
     progress && progress.total && progress.total > 0
@@ -482,7 +812,7 @@ function UpdatesSettings() {
           </button>
         </div>
 
-        <div className="row last">
+        <div className="row">
           <div>
             <span className="label">Signed release channel</span>
             <p className="hint">
@@ -495,6 +825,16 @@ function UpdatesSettings() {
             <i aria-hidden="true" />
             {status?.configured ? "Verified" : "Setup needed"}
           </span>
+        </div>
+
+        <div className="row last">
+          <div>
+            <span className="label">Reload app</span>
+            <p className="hint">Refresh cached artworks and replay the startup animation</p>
+          </div>
+          <button className="glass pill" disabled={reloading} onClick={reloadApp}>
+            {reloading ? "Reloading..." : "Reload App"}
+          </button>
         </div>
       </section>
 
@@ -539,6 +879,8 @@ export default function Settings({ initialSection }: { initialSection?: Section 
           <Integrations />
         ) : section === "saves" ? (
           <SavesSettings />
+        ) : section === "account" ? (
+          <AccountSettings />
         ) : (
           <UpdatesSettings />
         )}

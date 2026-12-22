@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { FEATURED } from "../data/sample";
 import { useLibrary } from "../library";
 import { useSettings } from "../settings";
@@ -153,9 +153,9 @@ export default function Home({
     });
   }, [live]);
 
-  // With a SteamGridDB key, use its hero art and clean logos for each slide.
+  // Fetch hero art and clean logos from SteamGridDB (personal key or built-in proxy).
   useEffect(() => {
-    if (!key || live.length === 0) return;
+    if (live.length === 0) return;
     let off = false;
     (async () => {
       for (const c of live) {
@@ -179,7 +179,7 @@ export default function Home({
     live.forEach((c) => {
       const list = shots[c.id];
       if (!list || judged.current.has(c.id)) return;
-      if (key && art[c.id] === undefined) return; // wait for SteamGridDB
+      if (art[c.id] === undefined) return; // wait for SteamGridDB
       judged.current.add(c.id);
       const candidates = [
         ...one(art[c.id]?.hero),
@@ -225,8 +225,9 @@ export default function Home({
           open: () => openGame(g.id),
         }));
 
-  const played = games.filter((g) => g.lastPlayed > 0).slice(0, 8);
-  const continuing = played.length > 0 ? played : games.slice(0, 8);
+  // Show all installed library games in Continue Playing (most recently played first).
+  const installed = games.filter((g) => g.installed);
+  const continuing = installed.length > 0 ? installed : games;
   const recent = [...games].sort((a, b) => b.addedAt - a.addedAt).slice(0, 10);
 
   return (
@@ -245,28 +246,46 @@ export default function Home({
         </div>
       ) : (
         <>
-          <h2 className="row-title">Continue Playing</h2>
-          <div className="icons">
-            {continuing.map((g) => (
-              <button
-                key={g.id}
-                className="squircle"
-                aria-label={`Open ${tidy(g.title)}`}
-                title={tidy(g.title)}
-                onClick={() => openGame(g.id)}
-              >
-                <ArtBox urls={artFor(g).icon} seed={g.title} aspect={1} />
-              </button>
-            ))}
-          </div>
+          <Rail title="Continue Playing" className="icons">
+            {continuing.map((g, idx) => {
+              const clamped = Math.min(idx, 7);
+              const dist = clamped - 3.5;
+              const style = {
+                "--ux": `${Math.round(dist * 34)}px`,
+                "--uy": `${Math.round(48 + Math.abs(dist) * 16)}px`,
+                "--ud": `${Math.round(120 + (3.5 - Math.abs(dist)) * 26 + (idx > 7 ? (idx - 7) * 28 : 0))}ms`,
+              } as CSSProperties;
+              return (
+                <button
+                  key={g.id}
+                  className="squircle"
+                  style={style}
+                  aria-label={`Open ${tidy(g.title)}`}
+                  title={tidy(g.title)}
+                  onClick={() => openGame(g.id)}
+                >
+                  <ArtBox urls={artFor(g).icon} seed={g.title} aspect={1} plainBg />
+                </button>
+              );
+            })}
+          </Rail>
 
           <Rail title="Recently Added" className="shelf">
-            {recent.map((g) => (
-              <button key={g.id} className="shelf-card" onClick={() => openGame(g.id)}>
-                <ArtBox urls={artFor(g).wide} seed={g.title} aspect={300 / 170} />
-                <span className="glass pill tag">{tidy(g.title)}</span>
-              </button>
-            ))}
+            {recent.map((g, idx) => {
+              const clamped = Math.min(idx, 4);
+              const dist = clamped - 1.5;
+              const style = {
+                "--ux": `${Math.round(dist * 46)}px`,
+                "--uy": `${Math.round(86 + Math.abs(dist) * 18)}px`,
+                "--ud": `${Math.round(180 + Math.abs(dist) * 42 + (idx > 4 ? (idx - 4) * 32 : 0))}ms`,
+              } as CSSProperties;
+              return (
+                <button key={g.id} className="shelf-card" style={style} onClick={() => openGame(g.id)}>
+                  <ArtBox urls={artFor(g).wide} seed={g.title} aspect={300 / 170} />
+                  <span className="glass pill tag">{tidy(g.title)}</span>
+                </button>
+              );
+            })}
           </Rail>
         </>
       )}

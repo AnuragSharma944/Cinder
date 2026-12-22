@@ -9,7 +9,7 @@ mod games;
 mod profile;
 mod settings;
 
-pub use cache::{cache_get, cache_put};
+pub use cache::{cache_clear_prefixes, cache_get, cache_put};
 pub use games::*;
 pub use profile::{
     get_profile, save_profile, set_image_path, set_use_avatar_as_banner, LocalProfile,

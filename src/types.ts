@@ -7,13 +7,14 @@ export type Page =
   | "profile"
   | "game";
 
-export type SettingsSection = "appearance" | "integrations" | "saves" | "updates";
+export type SettingsSection = "appearance" | "integrations" | "saves" | "account" | "updates";
 
 export interface Route {
   page: Page;
   gameId?: string; // a game in your library
   appId?: number; // a Steam store game you do not own (from Catalogue or search)
   igdbId?: number; // a game from IGDB (any store)
+  rawgId?: number; // a game from RAWG (any store)
   from?: Page; // the tab a game page was opened from, so the nav keeps it selected
   section?: SettingsSection; // optional deep-link into a Settings section
 }

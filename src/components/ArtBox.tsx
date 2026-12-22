@@ -12,10 +12,12 @@ export default function ArtBox({
   urls,
   seed,
   aspect,
+  plainBg,
 }: {
   urls: string[];
   seed: string; // used for the placeholder color until artwork loads
   aspect: number; // frame width / height
+  plainBg?: boolean; // dark neutral backing for transparent game icons
 }) {
   const [accent, setAccent] = useState<string | null>(null);
   const [mismatch, setMismatch] = useState(false);
@@ -28,11 +30,14 @@ export default function ArtBox({
     setSrc(null);
   }, [key]);
 
+  const bg = plainBg
+    ? "linear-gradient(160deg, #1d2025, #101216)"
+    : accent
+    ? accentGradient(accent)
+    : gradientFor(seed);
+
   return (
-    <div
-      className="artbox"
-      style={{ background: accent ? accentGradient(accent) : gradientFor(seed) }}
-    >
+    <div className="artbox" style={{ background: bg }}>
       {mismatch && src && (
         <img className="art blur" src={src} alt="" aria-hidden="true" draggable={false} />
       )}
@@ -41,12 +46,10 @@ export default function ArtBox({
         className={"art" + (mismatch ? " contain" : "")}
         onLoad={({ w, h, url }) => {
           setSrc(url);
-          // A wide picture in a wide card (or tall in tall) just fills the frame.
-          // Only a real shape clash (wide in tall, tall in wide) is shown whole.
           const ratio = h > 0 ? w / h : 1;
           const sameShape = (ratio > 1.05 && aspect > 1.05) || (ratio < 0.95 && aspect < 0.95);
           setMismatch(h > 0 && !sameShape && Math.abs(Math.log(ratio / aspect)) > 0.3);
-          imageStats(url).then((s) => s && setAccent(s.accent));
+          if (!plainBg) imageStats(url).then((s) => s && setAccent(s.accent));
         }}
       />
     </div>

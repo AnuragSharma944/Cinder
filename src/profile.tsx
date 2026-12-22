@@ -17,12 +17,14 @@ import {
   type ImageKind,
   type LocalProfile,
 } from "./lib/api";
+import { googleSyncProfile } from "./lib/google";
 import { useSettings } from "./settings";
 
 interface Ctx {
   profile: LocalProfile;
   avatarUrl: string | null; // your picture, ready to show
   bannerUrl: string | null;
+  reload: () => Promise<void>;
   save: (displayName: string, bio: string, accentColor: string) => Promise<void>;
   setImage: (kind: ImageKind, dataUrl: string) => Promise<void>;
   clearImage: (kind: ImageKind) => Promise<void>;
@@ -55,6 +57,14 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
         } else if (!off) {
           setProfile(p);
         }
+        // Populate default name/avatar from Google once if user hasn't customized them yet.
+        const needsGoogleDefault =
+          p.displayName === "Player" || !p.displayName.trim() || !p.avatarPath;
+        if (needsGoogleDefault) {
+          googleSyncProfile()
+            .then((synced) => !off && setProfile(synced))
+            .catch(() => {});
+        }
       } catch {
         /* keep the default until the backend answers */
       }
@@ -79,6 +89,13 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
     };
   }, [profile.avatarPath, profile.bannerPath, profile.updatedAt]);
 
+  const reload = useCallback(async () => {
+    try {
+      setProfile(await getProfile());
+    } catch {
+      /* ignore */
+    }
+  }, []);
   const save = useCallback(async (displayName: string, bio: string, accentColor: string) => {
     setProfile(await saveProfile(displayName, bio, accentColor));
   }, []);
@@ -94,7 +111,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
 
   return (
     <ProfileContext.Provider
-      value={{ profile, avatarUrl, bannerUrl, save, setImage, clearImage, setAvatarAsBanner }}
+      value={{ profile, avatarUrl, bannerUrl, reload, save, setImage, clearImage, setAvatarAsBanner }}
     >
       {children}
     </ProfileContext.Provider>

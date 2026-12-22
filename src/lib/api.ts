@@ -108,3 +108,8 @@ export const setUseAvatarAsBanner = (value: boolean): Promise<LocalProfile> =>
   inTauri()
     ? invoke<LocalProfile>("set_use_avatar_as_banner", { value })
     : Promise.reject(new Error("Profile pictures work in the desktop app."));
+
+export type CacheScope = "sgdb" | "rawg" | "igdb";
+
+export const clearIntegrationCache = (scope: CacheScope): Promise<number> =>
+  inTauri() ? invoke<number>("clear_integration_cache", { scope }) : Promise.resolve(0);

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { Page, Route } from "../types";
 import { useLibrary } from "../library";
-import { igdbKeys, igdbSearch } from "../lib/igdb";
+import { igdbCreds, igdbSearch } from "../lib/igdb";
+import { rawgSearch } from "../lib/rawg";
 import { steamSearch } from "../lib/steam";
 import { useSettings } from "../settings";
 import { useUpdates } from "../updates";
@@ -30,6 +31,7 @@ interface Props {
   openGame: (id: string) => void;
   openApp: (id: number) => void;
   openIgdb: (id: number) => void;
+  openRawg: (id: number) => void;
 }
 
 interface Hit {
@@ -39,7 +41,7 @@ interface Hit {
   open: () => void;
 }
 
-export default function NavBar({ route, go, openGame, openApp, openIgdb }: Props) {
+export default function NavBar({ route, go, openGame, openApp, openIgdb, openRawg }: Props) {
   const { settings } = useSettings();
   const { games } = useLibrary();
   const { hasUpdate } = useUpdates();
@@ -96,20 +98,28 @@ export default function NavBar({ route, go, openGame, openApp, openIgdb }: Props
       return;
     }
     const term = q.trim();
-    const keys = igdbKeys(settings);
+    const keys = igdbCreds(settings);
     const t = window.setTimeout(() => {
-      const job: Promise<Hit[]> = keys
-        ? igdbSearch(keys, term).then((r) =>
-            r.map((c) => ({ key: `igdb-${c.id}`, title: c.name, tag: "IGDB", open: () => openIgdb(c.id) }))
-          )
-        : steamSearch(term).then((r) =>
-            r.map((c) => ({ key: `app-${c.id}`, title: c.name, tag: "Steam", open: () => openApp(c.id) }))
-          );
+      const job: Promise<Hit[]> = igdbSearch(keys, term)
+        .then((r) =>
+          r.map((c) => ({ key: `igdb-${c.id}`, title: c.name, tag: "IGDB", open: () => openIgdb(c.id) }))
+        )
+        .catch(() =>
+          rawgSearch("", term)
+            .then((r) =>
+              r.map((c) => ({ key: `rawg-${c.id}`, title: c.name, tag: "RAWG", open: () => openRawg(c.id) }))
+            )
+            .catch(() =>
+              steamSearch(term).then((r) =>
+                r.map((c) => ({ key: `app-${c.id}`, title: c.name, tag: "Steam", open: () => openApp(c.id) }))
+              )
+            )
+        );
       job.then(setStoreHits).catch(() => setStoreHits([]));
     }, 350);
     return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, open, chosen, settings.igdbClientId, settings.igdbClientSecret]);
+  }, [q, open, chosen, settings.igdbClientId, settings.igdbClientSecret, settings.rawgKey]);
 
   const pick = (title: string, run: () => void) => {
     setQ(title);
@@ -212,6 +222,8 @@ export default function NavBar({ route, go, openGame, openApp, openIgdb }: Props
           type="text"
           aria-label="Search games"
           placeholder="Search games"
+          spellCheck={false}
+          autoComplete="off"
           value={q}
           tabIndex={open ? 0 : -1}
           style={{ opacity: open ? 1 : 0, pointerEvents: open ? "auto" : "none" }}
