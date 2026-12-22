@@ -50,6 +50,6 @@ jobs:
           tagName: v__VERSION__
           releaseName: "Cinder v__VERSION__"
           releaseBody: "See the notes below for what changed in this release."
-          releaseDraft: true
+          releaseDraft: false
           prerelease: false
           includeUpdaterJson: true
