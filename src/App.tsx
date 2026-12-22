@@ -4,6 +4,7 @@ import { LibraryProvider } from "./library";
 import { ProfileProvider } from "./profile";
 import { UpdateProvider } from "./updates";
 import TitleBar from "./components/TitleBar";
+import GlassDefs from "./components/GlassDefs";
 import UpdateToast from "./components/UpdateToast";
 import Home from "./pages/Home";
 import Catalogue from "./pages/Catalogue";
@@ -79,6 +80,7 @@ export default function App() {
       <ProfileProvider>
       <LibraryProvider>
       <UpdateProvider>
+        <GlassDefs />
         <TitleBar
           route={route}
           go={go}

@@ -40,16 +40,34 @@ html[data-motion="reduced"] *::after {
   background-clip: padding-box;
 }
 
-/* ===== Glass =====
-   Smoked glass: diagonal fill, blur, and a rim that is bright at the
-   top-left and bottom-right corners and fades along the sides. */
+/* ===== Glass (macOS Tahoe 26 Liquid Glass) =====
+   Multi-layer smoked glass with 3D convex meniscus highlights, subtle
+   chromatic rim bounce, pointer-reactive specular sheen, and real
+   optical edge refraction in Full mode (WebView2/Chromium SVG filters). */
 .glass {
   position: relative;
-  background: linear-gradient(160deg, rgba(255, 255, 255, 0.12), rgba(6, 10, 12, var(--glass-alpha)) 60%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(160%);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(160%);
+  --gx: 24%;
+  --gy: 14%;
+  background:
+    radial-gradient(120% 90% at var(--gx) var(--gy), rgba(255, 255, 255, 0.16), transparent 58%),
+    linear-gradient(
+      165deg,
+      rgba(255, 255, 255, 0.14) 0%,
+      rgba(255, 255, 255, 0.04) 38%,
+      rgba(8, 12, 16, var(--glass-alpha)) 76%,
+      rgba(16, 24, 32, calc(var(--glass-alpha) + 0.08)) 100%
+    );
+  backdrop-filter: blur(var(--glass-blur)) saturate(185%) brightness(1.06);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(185%) brightness(1.06);
   border: 0;
   color: var(--text);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 10px 24px -14px rgba(255, 255, 255, 0.24),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.18),
+    inset 0 -12px 22px -14px rgba(0, 0, 0, 0.48),
+    0 12px 32px rgba(0, 0, 0, 0.34),
+    0 2px 6px rgba(0, 0, 0, 0.22);
 }
 .glass::after {
   content: "";
@@ -57,12 +75,30 @@ html[data-motion="reduced"] *::after {
   inset: 0;
   border-radius: inherit;
   padding: 1px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.05) 32%, rgba(255, 255, 255, 0.05) 68%, rgba(255, 255, 255, 0.55));
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.92) 0%,
+    rgba(195, 232, 255, 0.26) 18%,
+    rgba(255, 255, 255, 0.06) 38%,
+    rgba(255, 255, 255, 0.05) 64%,
+    rgba(166, 214, 255, 0.34) 84%,
+    rgba(255, 255, 255, 0.72) 100%
+  );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
   pointer-events: none;
 }
+
+/* Simple mode: crisp fast blur, no refraction filter or chromatic bounce */
+html[data-glass="simple"] .glass {
+  background: linear-gradient(160deg, rgba(255, 255, 255, 0.1), rgba(8, 12, 16, var(--glass-alpha)) 68%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(150%);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16), 0 8px 22px rgba(0, 0, 0, 0.26);
+}
+html[data-glass="simple"] .glass::after { display: none; }
+
 html[data-glass="off"] .glass {
   background: #1b2023;
   backdrop-filter: none;
@@ -71,8 +107,20 @@ html[data-glass="off"] .glass {
 }
 html[data-glass="off"] .glass::after { display: none; }
 
-.round { width: 36px; height: 36px; border-radius: 50%; padding: 0; display: grid; place-items: center; }
-.pill { border-radius: 999px; padding: 0 22px; height: 36px; display: inline-flex; align-items: center; font-weight: 500; font-size: 13px; }
+.round { width: 36px; height: 36px; border-radius: 50%; padding: 0; display: grid; place-items: center; transition: transform 0.25s var(--spring), box-shadow 0.25s; }
+.pill { border-radius: 999px; padding: 0 22px; height: 36px; display: inline-flex; align-items: center; font-weight: 500; font-size: 13px; transition: transform 0.25s var(--spring), box-shadow 0.25s, background 0.2s; }
+.round:hover:not(:disabled), .pill:hover:not(:disabled) { transform: translateY(-0.5px) scale(1.02); }
+.round:active:not(:disabled), .pill:active:not(:disabled) { transform: scale(0.96); }
+
+/* Apply real SVG optical rim refraction to floating liquid-glass controls in Full mode */
+html[data-glass="full"] .pill,
+html[data-glass="full"] .round,
+html[data-glass="full"] .nav-bg,
+html[data-glass="full"] .nav-search,
+html[data-glass="full"] .update-toast {
+  backdrop-filter: url(#tahoe-glass) blur(var(--glass-blur)) saturate(195%) brightness(1.08);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(195%) brightness(1.08);
+}
 
 /* ===== Title bar ===== */
 .titlebar { position: fixed; top: 0; left: 0; right: 0; height: 54px; z-index: 50; }
@@ -98,12 +146,21 @@ html[data-glass="off"] .glass::after { display: none; }
 .nav-bg::after { display: none; }
 .nav-rim {
   position: absolute; inset: 0; z-index: 0; border-radius: 23px; padding: 1px; pointer-events: none;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.8), rgba(255, 255, 255, 0.05) 32%, rgba(255, 255, 255, 0.05) 68%, rgba(255, 255, 255, 0.55));
+  background: linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.94) 0%,
+    rgba(195, 232, 255, 0.28) 18%,
+    rgba(255, 255, 255, 0.06) 38%,
+    rgba(255, 255, 255, 0.05) 64%,
+    rgba(170, 218, 255, 0.36) 84%,
+    rgba(255, 255, 255, 0.78) 100%
+  );
   -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
   -webkit-mask-composite: xor;
   mask-composite: exclude;
 }
-html[data-glass="off"] .nav-rim { display: none; }
+html[data-glass="off"] .nav-rim,
+html[data-glass="simple"] .nav-rim { display: none; }
 .tabs { position: absolute; inset: 0; transition: opacity 0.25s; }
 .tab {
   position: absolute; top: 0; width: 100px; height: 46px; z-index: 2;
@@ -117,28 +174,37 @@ html[data-glass="off"] .nav-rim { display: none; }
   transition: opacity 0.25s;
 }
 
-/* The lens is clear: no tint, no accent color. A thin bright rim and a
-   highlight define it; in Full mode it also bends what is behind it. */
+/* The lens is clear convex liquid glass: no tint, no accent color. Bright upper
+   specular arc, internal caustic bounce, jelly stretch on press, and real SVG
+   edge refraction in Full mode. */
 .lens {
   position: absolute; top: 5px; left: 0; width: 100px; height: 36px; z-index: 1;
+  --gx: 35%;
+  --gy: 15%;
   border-radius: 18px;
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.04) 55%, rgba(255, 255, 255, 0.1));
+  background:
+    radial-gradient(120% 100% at var(--gx) var(--gy), rgba(255, 255, 255, 0.34), transparent 56%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.22) 0%, rgba(255, 255, 255, 0.04) 48%, rgba(190, 228, 255, 0.14) 100%);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.34),
-    inset 0 1px 1px rgba(255, 255, 255, 0.5),
-    inset 0 -2px 3px -2px rgba(255, 255, 255, 0.45),
-    0 4px 12px rgba(0, 0, 0, 0.18);
-  backdrop-filter: blur(1px) saturate(115%) brightness(1.06);
-  -webkit-backdrop-filter: blur(1px) saturate(115%) brightness(1.06);
-  transition: transform 0.3s var(--spring), left 0.5s var(--spring), opacity 0.25s, box-shadow 0.25s;
+    inset 0 0 0 1px rgba(255, 255, 255, 0.42),
+    inset 0 1.5px 1.5px rgba(255, 255, 255, 0.72),
+    inset 0 -3px 5px -2px rgba(175, 225, 255, 0.52),
+    0 6px 16px rgba(0, 0, 0, 0.24);
+  backdrop-filter: blur(2px) saturate(140%) brightness(1.08);
+  -webkit-backdrop-filter: blur(2px) saturate(140%) brightness(1.08);
+  transition: transform 0.35s var(--spring), left 0.52s var(--spring), opacity 0.25s, box-shadow 0.25s;
+}
+html[data-glass="full"] .lens {
+  backdrop-filter: url(#tahoe-lens) blur(1.5px) saturate(160%) brightness(1.12);
+  -webkit-backdrop-filter: blur(1.5px) saturate(160%) brightness(1.12);
 }
 .lens.pressed {
-  transform: scale(1.14, 1.3);
+  transform: scale(1.18, 1.28);
   box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.7),
-    inset 0 1px 2px rgba(255, 255, 255, 0.8),
-    inset 0 -3px 4px -2px rgba(255, 255, 255, 0.55),
-    0 8px 18px rgba(0, 0, 0, 0.22);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.86),
+    inset 0 2px 3px rgba(255, 255, 255, 0.92),
+    inset 0 -4px 6px -2px rgba(175, 225, 255, 0.68),
+    0 10px 24px rgba(0, 0, 0, 0.3);
 }
 html[data-glass="off"] .lens {
   backdrop-filter: none; -webkit-backdrop-filter: none;
@@ -318,7 +384,14 @@ html[data-glass="off"] .dialog { background: #1b2023; }
 .match:hover { background: rgba(255, 255, 255, 0.12); }
 .match.on { background: color-mix(in srgb, var(--accent) 40%, transparent); box-shadow: inset 0 0 0 1px var(--accent); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 6px; }
-.pill.primary { background: var(--accent); color: #fff; }
+.pill.primary {
+  background: linear-gradient(180deg, #329aff, #0a84ff 55%, #006be0);
+  color: #fff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.52),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.2),
+    0 8px 20px rgba(10, 132, 255, 0.38);
+}
 .row.stack { flex-direction: column; align-items: stretch; padding: 20px 0; gap: 14px; }
 .key-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
