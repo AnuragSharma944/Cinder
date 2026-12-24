@@ -8,6 +8,7 @@ mod ludusavi;
 mod rawg;
 mod scan;
 mod sgdb;
+mod social;
 mod steam;
 mod updater;
 
@@ -1295,6 +1296,7 @@ async fn google_sync_profile(state: State<'_, Db>) -> Result<database::LocalProf
 
 #[tauri::command]
 async fn google_sign_out(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
+    social::clear_session();
     google_auth::sign_out(&state.pool).await
 }
 
@@ -1370,6 +1372,92 @@ async fn drive_restore_game(state: State<'_, Db>, game_id: String) -> Result<gdr
         return Err(run.message.unwrap_or_else(|| "Could not restore the downloaded backup.".into()));
     }
     Ok(manifest)
+}
+
+#[tauri::command]
+async fn social_init(state: State<'_, Db>) -> Result<social::SocialUser, String> {
+    social::init_me(&state.pool, &state.data_dir).await
+}
+
+#[tauri::command]
+async fn social_check_username(
+    state: State<'_, Db>,
+    username: String,
+) -> Result<social::UsernameCheck, String> {
+    social::check_username(&state.pool, &username).await
+}
+
+#[tauri::command]
+async fn social_claim_username(
+    state: State<'_, Db>,
+    username: String,
+) -> Result<social::SocialUser, String> {
+    social::claim_username(&state.pool, &state.data_dir, &username).await
+}
+
+#[tauri::command]
+async fn social_sync_showcase(
+    state: State<'_, Db>,
+    now_playing: Option<String>,
+    favorite_games: Vec<social::ShowcaseGame>,
+    top_games: Vec<social::ShowcaseGame>,
+    total_playtime_secs: i64,
+    games_count: i64,
+    installed_count: i64,
+    favorites_count: i64,
+) -> Result<(), String> {
+    social::sync_showcase(
+        &state.pool,
+        &state.data_dir,
+        now_playing,
+        favorite_games,
+        top_games,
+        total_playtime_secs,
+        games_count,
+        installed_count,
+        favorites_count,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn social_search_user(
+    state: State<'_, Db>,
+    username: String,
+) -> Result<Option<social::SocialUser>, String> {
+    social::search_user(&state.pool, &username).await
+}
+
+#[tauri::command]
+async fn social_send_request(state: State<'_, Db>, target_uid: String) -> Result<(), String> {
+    social::send_request(&state.pool, &target_uid).await
+}
+
+#[tauri::command]
+async fn social_respond_request(
+    state: State<'_, Db>,
+    from_uid: String,
+    accept: bool,
+) -> Result<(), String> {
+    social::respond_request(&state.pool, &from_uid, accept).await
+}
+
+#[tauri::command]
+async fn social_remove_friend(state: State<'_, Db>, friend_uid: String) -> Result<(), String> {
+    social::remove_friend(&state.pool, &friend_uid).await
+}
+
+#[tauri::command]
+async fn social_overview(state: State<'_, Db>) -> Result<social::SocialOverview, String> {
+    social::overview(&state.pool, &state.data_dir).await
+}
+
+#[tauri::command]
+async fn social_friend_profile(
+    state: State<'_, Db>,
+    friend_uid: String,
+) -> Result<social::FriendProfile, String> {
+    social::friend_profile(&state.pool, &friend_uid).await
 }
 
 #[tauri::command]
@@ -1476,6 +1564,16 @@ pub fn run() {
             drive_game_status,
             drive_backup_game,
             drive_restore_game,
+            social_init,
+            social_check_username,
+            social_claim_username,
+            social_sync_showcase,
+            social_search_user,
+            social_send_request,
+            social_respond_request,
+            social_remove_friend,
+            social_overview,
+            social_friend_profile,
             update_status,
             update_check,
             update_install

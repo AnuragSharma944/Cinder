@@ -49,15 +49,16 @@ pub async fn upsert_found(pool: &Pool, found: &[Found]) -> Result<()> {
         let id = format!("{}:{}", f.source, f.source_id);
         sqlx::query(
             "INSERT INTO local_games
-                (id, source, source_id, title, install_dir, exe, size_bytes, last_played, installed, added_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                (id, source, source_id, title, install_dir, exe, size_bytes, last_played, playtime_secs, installed, added_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
              ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 install_dir = excluded.install_dir,
                 exe = excluded.exe,
                 size_bytes = excluded.size_bytes,
                 installed = 1,
-                last_played = MAX(local_games.last_played, excluded.last_played)",
+                last_played = MAX(local_games.last_played, excluded.last_played),
+                playtime_secs = MAX(local_games.playtime_secs, excluded.playtime_secs)",
         )
         .bind(&id)
         .bind(f.source)
@@ -67,6 +68,7 @@ pub async fn upsert_found(pool: &Pool, found: &[Found]) -> Result<()> {
         .bind(&f.exe)
         .bind(f.size_bytes)
         .bind(f.last_played)
+        .bind(f.playtime_secs)
         .bind(ts)
         .execute(&mut *tx)
         .await?;
@@ -195,6 +197,7 @@ mod tests {
             exe: String::new(),
             size_bytes: 0,
             last_played: 0,
+            playtime_secs: 0,
         }
     }
 

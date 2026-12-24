@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useLibrary } from "../library";
 import { useProfile } from "../profile";
+import { useSocial } from "../social";
 import ArtBox from "../components/ArtBox";
 import ArtImg from "../components/ArtImg";
 import Avatar from "../components/Avatar";
@@ -11,6 +12,7 @@ import { formatPlaytime, tidy } from "../lib/format";
 
 export default function Profile({ openGame }: { openGame: (id: string) => void }) {
   const { profile, avatarUrl, bannerUrl } = useProfile();
+  const { overview, setUsernameModalOpen } = useSocial();
   const { games, artFor } = useLibrary();
   const [editing, setEditing] = useState(false);
 
@@ -54,7 +56,18 @@ export default function Profile({ openGame }: { openGame: (id: string) => void }
           <Avatar size={112} className="avatar-xl" />
           <div className="profile-id">
             <h1>{profile.displayName}</h1>
-            <p className="hint">{profile.bio || "No status yet"}</p>
+            <p className="hint">
+              {overview?.me.username ? `@${overview.me.username} · ` : ""}
+              {profile.bio || "No status yet"}
+            </p>
+            {overview?.me && !overview.me.usernameLocked && (
+              <button
+                className="more-btn"
+                onClick={() => setUsernameModalOpen(true)}
+              >
+                Set your unique @username (1×)
+              </button>
+            )}
           </div>
           <button className="glass pill" onClick={() => setEditing(true)}>
             Edit profile

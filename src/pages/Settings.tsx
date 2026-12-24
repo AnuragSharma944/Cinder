@@ -13,6 +13,7 @@ import { rawgCheck, rawgKey } from "../lib/rawg";
 import { savesPickDir, savesPickTool, savesStatus, type SavesStatus } from "../lib/saves";
 import { useLibrary } from "../library";
 import { useProfile } from "../profile";
+import { useSocial } from "../social";
 import { useSettings, type GlassMode } from "../settings";
 import { useUpdates } from "../updates";
 import type { SettingsSection } from "../types";
@@ -524,6 +525,7 @@ function formatBytes(n: number): string {
 
 function AccountSettings() {
   const { reload: reloadProfile } = useProfile();
+  const { refresh: refreshSocial } = useSocial();
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [clientId, setClientId] = useState("");
   const [clientSecret, setClientSecret] = useState("");
@@ -564,6 +566,7 @@ function AccountSettings() {
       const s = await googleSignIn();
       setStatus(s);
       await reloadProfile();
+      await refreshSocial(true);
       setMessage("Connected to Google. Your default name and avatar are synced (editable in Profile).");
     } catch (e) {
       setMessage(null);
@@ -580,6 +583,7 @@ function AccountSettings() {
     try {
       const s = await googleSignOut();
       setStatus(s);
+      await refreshSocial(false);
       setMessage("Signed out. Saved session removed from Windows Credential Manager.");
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));

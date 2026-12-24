@@ -13,6 +13,7 @@ pub struct Found {
     pub exe: String, // empty when the store client launches the game
     pub size_bytes: i64,
     pub last_played: i64, // unix seconds, 0 if unknown
+    pub playtime_secs: i64, // lifetime playtime seconds, 0 if unknown
 }
 
 pub fn scan_all() -> Vec<Found> {
@@ -77,10 +78,80 @@ fn is_steam_tool(appid: &str, title: &str) -> bool {
         || title.starts_with("Steam Linux Runtime")
 }
 
+/// Extracts `{ appid -> playtime_secs }` from a Steam `localconfig.vdf` file.
+pub fn parse_steam_playtimes(text: &str) -> std::collections::HashMap<String, i64> {
+    let mut out = std::collections::HashMap::new();
+    let mut stack: Vec<String> = Vec::new();
+    let mut pending_key: Option<String> = None;
+
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line == "{" {
+            stack.push(pending_key.take().unwrap_or_default());
+            continue;
+        }
+        if line == "}" {
+            stack.pop();
+            pending_key = None;
+            continue;
+        }
+        let parts: Vec<&str> = line.split('"').collect();
+        if parts.len() == 3 {
+            // Section header like `"460790"` before `{` on the next line.
+            pending_key = Some(parts[1].to_string());
+        } else if parts.len() >= 5 {
+            let (k, v) = (parts[1], parts[3]);
+            if k == "Playtime" {
+                if let Some(appid) = stack.last().filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit())) {
+                    if let Ok(mins) = v.parse::<i64>() {
+                        if mins > 0 {
+                            let secs = mins.saturating_mul(60);
+                            out.entry(appid.clone())
+                                .and_modify(|e| {
+                                    if secs > *e {
+                                        *e = secs;
+                                    }
+                                })
+                                .or_insert(secs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Loads Steam playtime maps keyed by Steam32 account ID (`userdata/<id>/config/localconfig.vdf`).
+fn load_steam_playtimes(root: &Path) -> std::collections::HashMap<String, std::collections::HashMap<String, i64>> {
+    let mut by_account = std::collections::HashMap::new();
+    let Ok(entries) = fs::read_dir(root.join("userdata")) else {
+        return by_account;
+    };
+    for entry in entries.flatten() {
+        let acc = entry.file_name().to_string_lossy().to_string();
+        if !acc.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let cfg = entry.path().join("config").join("localconfig.vdf");
+        if let Ok(text) = fs::read_to_string(cfg) {
+            by_account.insert(acc, parse_steam_playtimes(&text));
+        }
+    }
+    by_account
+}
+
+fn steam64_to_account32(steam64: &str) -> Option<String> {
+    let id = steam64.trim().parse::<u64>().ok()?;
+    const BASE: u64 = 76_561_197_960_265_728;
+    (id > BASE).then(|| (id - BASE).to_string())
+}
+
 fn scan_steam() -> Vec<Found> {
     let Some(root) = steam_root() else {
         return Vec::new();
     };
+    let playtimes = load_steam_playtimes(&root);
     let mut out = Vec::new();
     for steamapps in steam_library_dirs(&root) {
         let Ok(entries) = fs::read_dir(&steamapps) else {
@@ -94,7 +165,8 @@ fn scan_steam() -> Vec<Found> {
             let Ok(text) = fs::read_to_string(entry.path()) else {
                 continue;
             };
-            let (mut appid, mut title, mut dir) = (String::new(), String::new(), String::new());
+            let (mut appid, mut title, mut dir, mut owner) =
+                (String::new(), String::new(), String::new(), String::new());
             let (mut size, mut last) = (0i64, 0i64);
             for line in text.lines() {
                 if let Some((k, v)) = vdf_pair(line) {
@@ -102,6 +174,7 @@ fn scan_steam() -> Vec<Found> {
                         "appid" => appid = v.to_string(),
                         "name" => title = v.to_string(),
                         "installdir" => dir = v.to_string(),
+                        "LastOwner" => owner = v.to_string(),
                         "SizeOnDisk" => size = v.parse().unwrap_or(0),
                         "LastPlayed" => last = v.parse().unwrap_or(0),
                         _ => {}
@@ -111,6 +184,16 @@ fn scan_steam() -> Vec<Found> {
             if appid.is_empty() || title.is_empty() || is_steam_tool(&appid, &title) {
                 continue;
             }
+            let playtime_secs = steam64_to_account32(&owner)
+                .and_then(|acc| playtimes.get(&acc))
+                .and_then(|m| m.get(&appid).copied())
+                .unwrap_or_else(|| {
+                    playtimes
+                        .values()
+                        .filter_map(|m| m.get(&appid).copied())
+                        .max()
+                        .unwrap_or(0)
+                });
             out.push(Found {
                 source: "steam",
                 source_id: appid,
@@ -119,6 +202,7 @@ fn scan_steam() -> Vec<Found> {
                 exe: String::new(),
                 size_bytes: size,
                 last_played: last,
+                playtime_secs,
             });
         }
     }
@@ -165,6 +249,7 @@ fn scan_epic() -> Vec<Found> {
             exe: String::new(),
             size_bytes: v.get("InstallSize").and_then(|x| x.as_i64()).unwrap_or(0),
             last_played: 0,
+            playtime_secs: 0,
         });
     }
     out
@@ -199,6 +284,7 @@ fn scan_gog() -> Vec<Found> {
             exe,
             size_bytes: 0,
             last_played: 0,
+            playtime_secs: 0,
         });
     }
     out
@@ -342,5 +428,39 @@ mod tests {
         assert_eq!(id, "3240220");
         assert!(icon.to_string_lossy().ends_with("06b52e09.ico"));
         assert!(parse_steam_url_shortcut("URL=https://example.com\nIconFile=a.exe").is_none());
+    }
+
+    #[test]
+    fn parses_steam_localconfig_playtime_and_account_id() {
+        let vdf = r#"
+"UserLocalConfigStore"
+{
+    "Software"
+    {
+        "Valve"
+        {
+            "Steam"
+            {
+                "apps"
+                {
+                    "460790"
+                    {
+                        "LastPlayed"		"1700000000"
+                        "Playtime"		"125"
+                    }
+                    "3240220"
+                    {
+                        "Playtime"		"60"
+                    }
+                }
+            }
+        }
+    }
+}
+"#;
+        let map = parse_steam_playtimes(vdf);
+        assert_eq!(map.get("460790"), Some(&7500));
+        assert_eq!(map.get("3240220"), Some(&3600));
+        assert_eq!(steam64_to_account32("76561199229851261").as_deref(), Some("1269585533"));
     }
 }

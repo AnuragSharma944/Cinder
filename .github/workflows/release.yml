@@ -61,7 +61,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Cinder v__VERSION__"
-          releaseBody: "Hotfix v0.1.4:\n- Fixed Windows setup installer (.exe) showing the default NSIS icon instead of Cinder's icon\n- Rebuilt icon.ico with full Windows DIB + PNG frames for crisp display across all sizes"
+          releaseBody: "What's new in v0.1.5:\n- Friends list with live status (Playing / Online), friend requests, and full Friends page\n- One-time unique @username claim after Google Sign-In (generic handle until set, permanently locked once chosen)\n- Private friend profile showcase (banner, bio, playtime, favorite games, most played)\n- Steam local playtime sync (no API key needed)\n- Dedicated Search page with Trending Now and Recommended discovery rails\n- Smoother animations across page switches, drawers, dialogs, and lightbox"
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useLibrary } from "../library";
+import { useSocial } from "../social";
 import { useSettings } from "../settings";
 import ArtImg from "../components/ArtImg";
 import ConfirmDialog from "../components/ConfirmDialog";
@@ -48,6 +49,7 @@ export default function GamePage({
   const rKey = rawgCred(settings);
   const sgdbKey = settings.sgdbKey.trim();
   const { games, launch, toggleFavorite, removeGame, addToLibrary, steamIdFor, igdbIdFor, artFor, artTick, error } = useLibrary();
+  const { syncNow } = useSocial();
   const routeKey = routeIgdbId
     ? `igdb:${routeIgdbId}`
     : routeRawgId
@@ -286,7 +288,13 @@ export default function GamePage({
       <div className="game-body">
         <div className="game-actions">
           {game?.installed && (
-            <button className="glass pill play" onClick={() => launch(game.id)}>
+            <button
+              className="glass pill play"
+              onClick={() => {
+                void launch(game.id);
+                void syncNow(game.title);
+              }}
+            >
               Play
             </button>
           )}

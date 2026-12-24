@@ -3,22 +3,48 @@ import { SettingsProvider } from "./settings";
 import { LibraryProvider } from "./library";
 import { ProfileProvider } from "./profile";
 import { UpdateProvider } from "./updates";
+import { SocialProvider, useSocial } from "./social";
 import TitleBar from "./components/TitleBar";
 import UpdateToast from "./components/UpdateToast";
 import StartupSplash from "./components/StartupSplash";
+import FriendsDrawer from "./components/FriendsDrawer";
+import UsernameDialog from "./components/UsernameDialog";
 import Home from "./pages/Home";
 import Catalogue from "./pages/Catalogue";
 import Library from "./pages/Library";
 import GamePage from "./pages/GamePage";
 import Settings from "./pages/Settings";
 import Profile from "./pages/Profile";
+import FriendsPage from "./pages/FriendsPage";
+import FriendProfile from "./pages/FriendProfile";
+import SearchPage from "./pages/SearchPage";
 import Stub from "./pages/Stub";
 import type { Page, Route } from "./types";
+
+function SocialOverlays({ go }: { go: (r: Route) => void }) {
+  const { drawerOpen, setDrawerOpen, usernameModalOpen, setUsernameModalOpen } = useSocial();
+  return (
+    <>
+      {drawerOpen && (
+        <FriendsDrawer
+          onClose={() => setDrawerOpen(false)}
+          onOpenFriend={(uid) => go({ page: "friend", friendUid: uid })}
+          onOpenFull={() => go({ page: "friends" })}
+          onGoAccount={() => go({ page: "settings", section: "account" })}
+        />
+      )}
+      {usernameModalOpen && (
+        <UsernameDialog onClose={() => setUsernameModalOpen(false)} />
+      )}
+    </>
+  );
+}
 
 export default function App() {
   // A tiny history stack powers the back and forward buttons.
   const [stack, setStack] = useState<Route[]>([{ page: "home" }]);
   const [idx, setIdx] = useState(0);
+  const [searchQuery, setSearchQuery] = useState("");
   const route = stack[idx];
 
   const go = useCallback(
@@ -75,6 +101,28 @@ export default function App() {
     case "profile":
       page = <Profile openGame={openGame} />;
       break;
+    case "friends":
+      page = (
+        <FriendsPage
+          onOpenFriend={(uid) => go({ page: "friend", friendUid: uid, from: "friends" })}
+          onGoAccount={() => go({ page: "settings", section: "account" })}
+        />
+      );
+      break;
+    case "friend":
+      page = <FriendProfile friendUid={route.friendUid ?? ""} onBack={back} />;
+      break;
+    case "search":
+      page = (
+        <SearchPage
+          query={searchQuery}
+          openGame={openGame}
+          openApp={openApp}
+          openIgdb={openIgdb}
+          openRawg={openRawg}
+        />
+      );
+      break;
     default:
       page = <Stub route={route} />;
   }
@@ -83,10 +131,13 @@ export default function App() {
     <SettingsProvider>
       <ProfileProvider>
       <LibraryProvider>
+      <SocialProvider>
       <UpdateProvider>
         <TitleBar
           route={route}
           go={go}
+          searchQuery={searchQuery}
+          onSearchQuery={setSearchQuery}
           openGame={openGame}
           openApp={openApp}
           openIgdb={openIgdb}
@@ -99,12 +150,14 @@ export default function App() {
         <UpdateToast onView={() => go({ page: "settings", section: "updates" })} />
         <main
           className="page"
-          key={route.page + (route.gameId ?? "") + (route.appId ?? "") + (route.igdbId ?? "") + (route.rawgId ?? "")}
+          key={route.page + (route.gameId ?? "") + (route.appId ?? "") + (route.igdbId ?? "") + (route.rawgId ?? "") + (route.friendUid ?? "")}
         >
           {page}
         </main>
+        <SocialOverlays go={go} />
         <StartupSplash />
       </UpdateProvider>
+      </SocialProvider>
       </LibraryProvider>
       </ProfileProvider>
     </SettingsProvider>

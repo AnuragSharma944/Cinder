@@ -4,6 +4,7 @@ import {
   minimizeWindow,
   toggleMaximizeWindow,
 } from "../lib/window";
+import { useSocial } from "../social";
 import { ChevronLeft, ChevronRight, FriendsIcon } from "./Icons";
 import Avatar from "./Avatar";
 import NavBar from "./NavBar";
@@ -11,6 +12,8 @@ import NavBar from "./NavBar";
 interface Props {
   route: Route;
   go: (r: Route) => void;
+  searchQuery: string;
+  onSearchQuery: (q: string) => void;
   openGame: (id: string) => void;
   openApp: (id: number) => void;
   openIgdb: (id: number) => void;
@@ -22,6 +25,7 @@ interface Props {
 }
 
 export default function TitleBar(p: Props) {
+  const { setDrawerOpen, pendingCount } = useSocial();
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="lights">
@@ -49,12 +53,17 @@ export default function TitleBar(p: Props) {
         <ChevronRight />
       </button>
 
-      <NavBar route={p.route} go={p.go} openGame={p.openGame} openApp={p.openApp} openIgdb={p.openIgdb} openRawg={p.openRawg} />
+      <NavBar route={p.route} go={p.go} searchQuery={p.searchQuery} onSearchQuery={p.onSearchQuery} openGame={p.openGame} openApp={p.openApp} openIgdb={p.openIgdb} openRawg={p.openRawg} />
 
       <div className="right">
-        <button className="glass round friends" aria-label="Friends" title="Friends (coming soon)">
+        <button
+          className="glass round friends"
+          aria-label="Friends"
+          title="Friends"
+          onClick={() => setDrawerOpen(true)}
+        >
           <FriendsIcon />
-          <i className="dot" />
+          {pendingCount > 0 && <i className="dot" />}
         </button>
         <button className="glass round profile-btn" aria-label="Profile" onClick={() => p.go({ page: "profile" })}>
           <Avatar size={30} />

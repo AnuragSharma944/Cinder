@@ -1,10 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { Page, Route } from "../types";
-import { useLibrary } from "../library";
-import { igdbCreds, igdbSearch } from "../lib/igdb";
-import { rawgSearch } from "../lib/rawg";
-import { steamSearch } from "../lib/steam";
-import { useSettings } from "../settings";
 import { useUpdates } from "../updates";
 import { HomeIcon, SearchIcon } from "./Icons";
 
@@ -18,41 +13,24 @@ const TABS: { id: Page; label: string }[] = [
 const TAB_W = 100;
 const CAP_W = TAB_W * TABS.length + 10;
 
-interface Suggestion {
-  key: string;
-  title: string;
-  tag: string;
-  run: () => void;
-}
-
 interface Props {
   route: Route;
   go: (r: Route) => void;
+  searchQuery: string;
+  onSearchQuery: (q: string) => void;
   openGame: (id: string) => void;
   openApp: (id: number) => void;
   openIgdb: (id: number) => void;
   openRawg: (id: number) => void;
 }
 
-interface Hit {
-  key: string;
-  title: string;
-  tag: string;
-  open: () => void;
-}
-
-export default function NavBar({ route, go, openGame, openApp, openIgdb, openRawg }: Props) {
-  const { settings } = useSettings();
-  const { games } = useLibrary();
+export default function NavBar({ route, go, searchQuery, onSearchQuery }: Props) {
   const { hasUpdate } = useUpdates();
   const capRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const [pressed, setPressed] = useState(false);
   const [drag, setDrag] = useState<number | null>(null);
   const [open, setOpen] = useState(false);
-  const [chosen, setChosen] = useState(false);
-  const [q, setQ] = useState("");
-  const [storeHits, setStoreHits] = useState<Hit[]>([]);
 
   // A game page belongs to the tab it was opened from.
   const activePage: Page = route.page === "game" ? route.from ?? "home" : route.page;
@@ -78,77 +56,16 @@ export default function NavBar({ route, go, openGame, openApp, openIgdb, openRaw
 
   const openSearch = () => {
     setOpen(true);
-    setChosen(false);
-    setQ("");
     setPressed(false);
-    window.setTimeout(() => inputRef.current?.focus(), 250);
+    onSearchQuery("");
+    go({ page: "search" });
+    window.setTimeout(() => inputRef.current?.focus(), 220);
   };
   const closeSearch = () => {
     setOpen(false);
-    setChosen(false);
-    setQ("");
+    onSearchQuery("");
     go({ page: "home" });
   };
-
-  // Search every store (IGDB) as you type, after a short pause. Without IGDB keys,
-  // the Steam store is searched instead.
-  useEffect(() => {
-    if (!open || chosen || q.trim().length < 2) {
-      setStoreHits([]);
-      return;
-    }
-    const term = q.trim();
-    const keys = igdbCreds(settings);
-    const t = window.setTimeout(() => {
-      const job: Promise<Hit[]> = igdbSearch(keys, term)
-        .then((r) =>
-          r.map((c) => ({ key: `igdb-${c.id}`, title: c.name, tag: "IGDB", open: () => openIgdb(c.id) }))
-        )
-        .catch(() =>
-          rawgSearch("", term)
-            .then((r) =>
-              r.map((c) => ({ key: `rawg-${c.id}`, title: c.name, tag: "RAWG", open: () => openRawg(c.id) }))
-            )
-            .catch(() =>
-              steamSearch(term).then((r) =>
-                r.map((c) => ({ key: `app-${c.id}`, title: c.name, tag: "Steam", open: () => openApp(c.id) }))
-              )
-            )
-        );
-      job.then(setStoreHits).catch(() => setStoreHits([]));
-    }, 350);
-    return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, open, chosen, settings.igdbClientId, settings.igdbClientSecret, settings.rawgKey]);
-
-  const pick = (title: string, run: () => void) => {
-    setQ(title);
-    setChosen(true);
-    run();
-  };
-
-  const needle = q.trim().toLowerCase();
-  const own: Suggestion[] = games
-    .filter((g) => g.title.toLowerCase().includes(needle))
-    .slice(0, 4)
-    .map((g) => ({
-      key: g.id,
-      title: g.title,
-      tag: "Library",
-      run: () => pick(g.title, () => openGame(g.id)),
-    }));
-  const ownTitles = new Set(own.map((s) => s.title.toLowerCase()));
-  const store: Suggestion[] = storeHits
-    .filter((h) => !ownTitles.has(h.title.toLowerCase()))
-    .slice(0, 4)
-    .map((h) => ({
-      key: h.key,
-      title: h.title,
-      tag: h.tag,
-      run: () => pick(h.title, h.open),
-    }));
-  const suggestions = [...own, ...store];
-  const showSuggestions = open && !chosen && suggestions.length > 0;
 
   return (
     <>
@@ -224,33 +141,21 @@ export default function NavBar({ route, go, openGame, openApp, openIgdb, openRaw
           placeholder="Search games"
           spellCheck={false}
           autoComplete="off"
-          value={q}
+          value={searchQuery}
           tabIndex={open ? 0 : -1}
           style={{ opacity: open ? 1 : 0, pointerEvents: open ? "auto" : "none" }}
           onChange={(e) => {
-            setQ(e.target.value);
-            setChosen(false);
+            onSearchQuery(e.target.value);
+            if (route.page !== "search") go({ page: "search" });
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") closeSearch();
-            if (e.key === "Enter" && suggestions[0]) suggestions[0].run();
           }}
         />
         {!open && (
           <button className="nav-search-open" aria-label="Open search" onClick={openSearch} />
         )}
       </div>
-
-      {showSuggestions && (
-        <div className="glass suggestions" style={{ left: "calc(50% - 208px)" }}>
-          {suggestions.map((s) => (
-            <button key={s.key} onClick={s.run}>
-              <span>{s.title}</span>
-              <span className="sug-tag">{s.tag}</span>
-            </button>
-          ))}
-        </div>
-      )}
     </>
   );
 }
