@@ -408,11 +408,23 @@ pub async fn lists(id: &str, secret: &str, now: i64) -> Result<IgdbLists, String
         "{CARD_FIELDS} where first_release_date > {now} & hypes >= 3 & cover != null & version_parent = null; sort hypes desc; limit 40;"
     );
     let take = |v: Value| cards(&v).into_iter().take(20).collect::<Vec<_>>();
+    let spawn_q = |q: String| {
+        let (id, secret) = (id.to_string(), secret.to_string());
+        tauri::async_runtime::spawn(async move { query(&id, &secret, "games", &q).await })
+    };
+    let h_np = spawn_q(new_popular);
+    let h_tr = spawn_q(top_rated);
+    let h_pop = spawn_q(popular);
+    let h_up = spawn_q(upcoming);
+    let np = h_np.await.map_err(|e| e.to_string())??;
+    let tr = h_tr.await.map_err(|e| e.to_string())??;
+    let pop = h_pop.await.map_err(|e| e.to_string())??;
+    let up = h_up.await.map_err(|e| e.to_string())??;
     Ok(IgdbLists {
-        new_popular: take(query(id, secret, "games", &new_popular).await?),
-        top_rated: take(query(id, secret, "games", &top_rated).await?),
-        popular: take(query(id, secret, "games", &popular).await?),
-        upcoming: take(query(id, secret, "games", &upcoming).await?),
+        new_popular: take(np),
+        top_rated: take(tr),
+        popular: take(pop),
+        upcoming: take(up),
     })
 }
 

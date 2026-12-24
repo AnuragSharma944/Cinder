@@ -117,11 +117,24 @@ html[data-glass="full"] .update-toast {
 /* ===== Title bar ===== */
 .titlebar { position: fixed; top: 0; left: 0; right: 0; height: 54px; z-index: 50; }
 .lights { position: absolute; left: 16px; top: 21px; display: flex; gap: 8px; z-index: 3; }
-.tl { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; position: relative; }
+.tl { width: 12px; height: 12px; border-radius: 50%; border: 0; padding: 0; position: relative; display: grid; place-items: center; }
 .tl-close { background: #ff5f57; }
 .tl-min { background: #febc2e; }
 .tl-max { background: #28c840; }
-.lights:hover .tl::after { content: ""; position: absolute; inset: 3px; border-radius: 50%; background: rgba(0, 0, 0, 0.45); }
+.tl svg {
+  width: 8px;
+  height: 8px;
+  fill: none;
+  stroke: rgba(0, 0, 0, 0.72);
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  opacity: 0;
+  transition: opacity 0.14s ease;
+  pointer-events: none;
+}
+.lights:hover .tl svg,
+.lights:focus-within .tl svg { opacity: 1; }
 .hist { position: absolute; top: 9px; }
 .hist-back { left: 76px; }
 .hist-fwd { left: 118px; }
@@ -385,12 +398,16 @@ input[type="range"]:disabled { opacity: 0.4; }
 .facts > div { border-radius: 18px; padding: 14px 18px; background: rgba(255, 255, 255, 0.06); box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1); }
 .facts dt { font-size: 12px; color: var(--text-2); }
 .facts dd { margin: 4px 0 0; font-size: 15px; font-weight: 600; }
-.shots { display: flex; gap: 14px; overflow-x: auto; padding-bottom: 12px; }
+.shots { display: flex; gap: 14px; overflow-x: auto; padding: 4px 4px 12px; margin: 0 -4px; scrollbar-width: none; }
+.shots::-webkit-scrollbar { display: none; }
 .shot { flex: none; width: 300px; aspect-ratio: 16 / 9; border: 0; padding: 0; border-radius: 16px; overflow: hidden; background: #1b2023; transition: transform 0.3s var(--spring); }
 .shot:hover { transform: scale(1.02); }
 .shot img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .lightbox { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: rgba(0, 0, 0, 0.82); cursor: zoom-out; }
-.lightbox img { max-width: 92vw; max-height: 88vh; border-radius: 14px; }
+.lightbox img { max-width: 86vw; max-height: 88vh; border-radius: 14px; cursor: default; }
+.lb-arrow { position: fixed; top: 50%; transform: translateY(-50%); z-index: 102; width: 42px; height: 42px; cursor: pointer; }
+.lb-prev { left: 22px; }
+.lb-next { right: 22px; }
 
 /* ===== Add game dialog ===== */
 .dialog-backdrop { position: fixed; inset: 0; z-index: 90; display: grid; place-items: center; background: rgba(0, 0, 0, 0.6); }
@@ -627,7 +644,7 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; backgrou
 }
 .upd-toast-close:hover { background: rgba(255, 255, 255, 0.12); color: #fff; }
 
-/* ===== Startup Load Screen (AE Ramp Up text) ===== */
+/* ===== Startup Load Screen (Emerald logo theme + AE Ramp Up text) ===== */
 .splash {
   position: fixed;
   inset: 0;
@@ -635,8 +652,10 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; backgrou
   display: grid;
   place-items: center;
   background:
-    radial-gradient(58% 48% at 50% 46%, rgba(29, 58, 64, 0.56), transparent 74%),
-    var(--bg);
+    radial-gradient(62% 58% at 14% 12%, rgba(20, 122, 66, 0.44), transparent 62%),
+    radial-gradient(56% 52% at 86% 90%, rgba(18, 118, 62, 0.42), transparent 64%),
+    radial-gradient(52% 44% at 50% 48%, rgba(10, 56, 30, 0.5), transparent 76%),
+    linear-gradient(140deg, #062112 0%, #020c07 48%, #03150b 100%);
   opacity: 1;
   transform: translate3d(0, 0, 0);
   transition:
@@ -644,6 +663,16 @@ code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; backgrou
     opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1),
     filter 0.45s ease;
   will-change: transform, opacity, filter;
+}
+.splash::before {
+  content: "";
+  position: absolute;
+  inset: -12% -8%;
+  pointer-events: none;
+  background:
+    radial-gradient(75% 42% at 18% 82%, transparent 66%, rgba(44, 178, 102, 0.14) 66.4%, transparent 67.2%),
+    radial-gradient(68% 48% at 78% 18%, transparent 64%, rgba(44, 178, 102, 0.12) 64.4%, transparent 65.2%);
+  opacity: 0.9;
 }
 .splash.leaving {
   transform: translate3d(0, -106%, 0);
@@ -749,11 +778,11 @@ html[data-unlock="unlocking"] .shelf .shelf-card {
 }
 .splash-ambient {
   position: absolute;
-  width: 420px;
-  height: 180px;
+  width: 440px;
+  height: 190px;
   border-radius: 50%;
-  background: radial-gradient(circle, rgba(56, 217, 245, 0.14), rgba(10, 132, 255, 0.05) 52%, transparent 74%);
-  filter: blur(34px);
+  background: radial-gradient(circle, rgba(32, 168, 92, 0.22), rgba(14, 92, 48, 0.09) 52%, transparent 74%);
+  filter: blur(36px);
   pointer-events: none;
   opacity: 0;
   animation: splash-glow-in 1.4s cubic-bezier(0.16, 1, 0.3, 1) 0.08s forwards;
@@ -767,7 +796,8 @@ html[data-unlock="unlocking"] .shelf .shelf-card {
   font-weight: 700;
   line-height: 1.15;
   letter-spacing: -0.04em;
-  color: #fff;
+  color: #f4efe8;
+  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.45);
   animation: splash-track-in 1.45s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 .splash-mask {

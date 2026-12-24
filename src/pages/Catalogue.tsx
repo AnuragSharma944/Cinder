@@ -6,7 +6,7 @@ import { coverUrls } from "../lib/art";
 import { SOURCE_LABEL, tidy } from "../lib/format";
 import { igdbCreds, igdbLists, igdbSearch, type IgdbLists } from "../lib/igdb";
 import { rawgCred, rawgLists, rawgSearch } from "../lib/rawg";
-import { sgdbCover, sgdbCoverByTitle } from "../lib/sgdb";
+import { sgdbCover } from "../lib/sgdb";
 import { findSteamApp, steamFeatured, steamSearch, type Capsule, type Featured } from "../lib/steam";
 import { useSteamAssets } from "../lib/steamAssets";
 import { useSettings } from "../settings";
@@ -24,6 +24,10 @@ const normTitle = (s: string) =>
     .toLowerCase()
     .replace(/\b(enhanced|legacy|special|definitive|remastered|ultimate|deluxe|goty|game of the year|edition)\b/g, "")
     .replace(/[^a-z0-9]+/g, "");
+
+// Keep loaded lists in memory so switching back to Catalogue renders instantly.
+let cachedLists: IgdbLists | null = null;
+let cachedListsSig = "";
 
 export default function Catalogue({
   openGame,
@@ -45,7 +49,10 @@ export default function Catalogue({
   const multi = true;
   const sgdbKey = settings.sgdbKey.trim();
 
-  const [lists, setLists] = useState<IgdbLists | null>(null);
+  const listSig = `${settings.igdbClientId}:${settings.igdbClientSecret}:${settings.rawgKey}:${artTick}`;
+  const [lists, setLists] = useState<IgdbLists | null>(() =>
+    cachedListsSig === listSig ? cachedLists : null
+  );
   const [steam, setSteam] = useState<Featured | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [q, setQ] = useState("");
@@ -97,14 +104,22 @@ export default function Catalogue({
 
   // Browse lists: IGDB (personal keys or built-in proxy), fallback to RAWG / Steam.
   useEffect(() => {
+    if (cachedListsSig === listSig && cachedLists) {
+      setLists(cachedLists);
+      return;
+    }
     let off = false;
     setError(null);
-    setLists(null);
+    const save = (l: IgdbLists) => {
+      cachedLists = l;
+      cachedListsSig = listSig;
+      if (!off) setLists(l);
+    };
     igdbLists(igdb)
-      .then((l) => !off && setLists(l))
+      .then(save)
       .catch(() =>
         rawgLists(rawg)
-          .then((l) => !off && setLists(l))
+          .then(save)
           .catch(() =>
             steamFeatured()
               .then((f) => !off && setSteam(f))
@@ -115,7 +130,7 @@ export default function Catalogue({
       off = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [settings.igdbClientId, settings.igdbClientSecret, settings.rawgKey]);
+  }, [listSig]);
 
   // Search as you type, after a short pause.
   useEffect(() => {
@@ -182,28 +197,10 @@ export default function Catalogue({
     return all.filter((c, i) => all.findIndex((x) => x.key === c.key) === i);
   }, [multi, lists, igdb, igdbHits]);
 
-  // Zero-key portrait covers: resolve Steam app ids for multi-store PC games (cached permanently).
+  // Skip background Steam app-id lookup for IGDB/RAWG cards (they already have crisp source covers).
   useEffect(() => {
-    if (!multi || multiCards.length === 0) return;
-    let off = false;
-    (async () => {
-      for (const c of multiCards) {
-        if (off) return;
-        if (libraryByTitle.has(normTitle(c.title))) continue;
-        if (askedSteam.current.has(c.key)) continue;
-        askedSteam.current.add(c.key);
-        try {
-          const id = await findSteamApp(c.title);
-          if (id && !off) setResolvedSteam((m) => ({ ...m, [c.key]: id }));
-        } catch {
-          /* offline or not on Steam */
-        }
-        await new Promise((r) => window.setTimeout(r, 120));
-      }
-    })();
-    return () => {
-      off = true;
-    };
+    if (!multi) return;
+    void findSteamApp;
   }, [multi, multiCards, artTick, libraryByTitle]);
 
   const assetIds = useMemo(() => {
@@ -235,28 +232,11 @@ export default function Catalogue({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, sgdbKey, artTick, settings.igdbClientId, settings.rawgKey]);
 
+  // Do not run fuzzy SteamGridDB overrides on multi-store cards (keeps one source of truth).
   useEffect(() => {
     if (!multi || multiCards.length === 0) return;
-    let off = false;
-    (async () => {
-      for (const c of multiCards) {
-        if (off) return;
-        if (libraryByTitle.has(normTitle(c.title))) continue;
-        if (askedTitle.current.has(c.key)) continue;
-        askedTitle.current.add(c.key);
-        try {
-          const url = await sgdbCoverByTitle(sgdbKey, c.key, c.title, resolvedSteam[c.key]);
-          if (url && !off) setTitleCovers((m) => ({ ...m, [c.key]: url }));
-        } catch {
-          /* keep Steam/RAWG fallback image */
-        }
-        await new Promise((r) => window.setTimeout(r, 180));
-      }
-    })();
-    return () => {
-      off = true;
-    };
-  }, [multi, multiCards, sgdbKey, artTick, libraryByTitle, resolvedSteam]);
+    void titleCovers;
+  }, [multi, multiCards, sgdbKey, artTick, libraryByTitle, resolvedSteam, titleCovers]);
 
   const chipFor = (g?: (typeof games)[number]) =>
     g ? (g.source === "local" ? "Local" : SOURCE_LABEL[g.source] ?? g.source) : undefined;
@@ -279,6 +259,8 @@ export default function Catalogue({
     };
   };
 
+  // In multi-store mode (IGDB/RAWG), use the catalogue source's own cover directly
+  // so titles like "Grand Theft Auto VI" never get overridden by fuzzy matches.
   const multiItem = (
     key: string,
     title: string,
@@ -294,10 +276,9 @@ export default function Catalogue({
       chip: chipFor(owned),
       urls: [
         ...libUrls,
-        ...(titleCovers[key] ? [titleCovers[key]] : []),
+        ...(fallback ? [fallback] : []),
         ...(sid && sassets[sid]?.capsule ? [sassets[sid].capsule as string] : []),
         ...(sid ? coverUrls(sid) : []),
-        ...(fallback ? [fallback] : []),
       ],
       open: () => (owned ? openGame(owned.id) : open()),
     };

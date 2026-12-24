@@ -113,6 +113,31 @@ async fn add_local_game(
     database::get_game(&state.pool, &id).await.map_err(err)
 }
 
+/// Adds a game from the Catalogue (Steam, IGDB, or RAWG) to the library as not installed.
+#[tauri::command]
+async fn add_library_game(
+    state: State<'_, Db>,
+    source: String,
+    source_id: String,
+    title: String,
+) -> Result<Game, String> {
+    let source = source.trim().to_ascii_lowercase();
+    if !matches!(source.as_str(), "steam" | "igdb" | "rawg") {
+        return Err("Unsupported game source.".into());
+    }
+    let source_id = source_id.trim();
+    let title = title.trim();
+    if source_id.is_empty() || title.is_empty() {
+        return Err("Missing game id or title.".into());
+    }
+    let id = format!("{source}:{source_id}");
+    database::add_to_library(&state.pool, &id, &source, source_id, title)
+        .await
+        .map_err(err)?;
+    identification::link_all(&state.pool).await.map_err(err)?;
+    database::get_game(&state.pool, &id).await.map_err(err)
+}
+
 /// Removes a game that is not installed (or one added by hand) from the library.
 #[tauri::command]
 async fn remove_game(state: State<'_, Db>, id: String) -> Result<(), String> {
@@ -501,10 +526,26 @@ fn numeral_norm(s: &str) -> String {
         .join("")
 }
 
+fn word_tokens(s: &str) -> Vec<String> {
+    steam::clean_title(s)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_lowercase())
+        .collect()
+}
+
+const EDITION_WORDS: &[&str] = &[
+    "enhanced", "legacy", "special", "definitive", "remastered", "remaster",
+    "remake", "ultimate", "deluxe", "complete", "goty", "game", "of", "the",
+    "year", "edition", "directors", "director", "cut", "hd", "gold", "plus",
+    "anniversary", "legendary", "digital",
+];
+
 fn match_steam_result(title: &str, items: Vec<steam::Capsule>) -> Option<u64> {
     let norm = steam::normalize(title);
     let clean_norm = steam::normalize(&steam::clean_title(title));
     let num_norm = numeral_norm(title);
+    let want_tokens = word_tokens(title);
     let usable: Vec<steam::Capsule> = items
         .into_iter()
         .filter(|c| !steam::is_noise(&c.name))
@@ -523,13 +564,19 @@ fn match_steam_result(title: &str, items: Vec<steam::Capsule>) -> Option<u64> {
             return Some(c.id);
         }
     }
-    // Edition/subtitle fallback: "Grand Theft Auto V" -> "Grand Theft Auto V Enhanced",
-    // "Skyrim" -> "Skyrim Special Edition".
+    // Edition-only token match: "Grand Theft Auto V" matches "Grand Theft Auto V Enhanced"
+    // and "Skyrim" matches "Skyrim Special Edition", but "Grand Theft Auto VI" NEVER
+    // matches "Grand Theft Auto: Vice City" (different token: "vi" != "vice").
     usable
         .iter()
         .find(|c| {
-            let cn = steam::normalize(&steam::clean_title(&c.name));
-            cn.starts_with(&clean_norm) && cn.len() <= clean_norm.len() + 18
+            let got = word_tokens(&c.name);
+            got.len() > want_tokens.len()
+                && !want_tokens.is_empty()
+                && got.starts_with(&want_tokens)
+                && got[want_tokens.len()..]
+                    .iter()
+                    .all(|w| EDITION_WORDS.contains(&w.as_str()))
         })
         .map(|c| c.id)
 }
@@ -542,7 +589,7 @@ async fn find_steam_app(state: State<'_, Db>, title: String) -> Result<Option<u6
     if norm.is_empty() {
         return Ok(None);
     }
-    let key = format!("resolve2:{norm}");
+    let key = format!("resolve3:{norm}");
     let cached = database::cache_get(&state.pool, &key, 30 * DAY).await;
     if let Some(hit) = cached {
         return Ok(hit.parse::<u64>().ok().filter(|n| *n > 0));
@@ -583,7 +630,7 @@ async fn sgdb_assets(
     title: String,
     steam_app_id: Option<u64>,
 ) -> Result<sgdb::SgdbAssets, String> {
-    let key = format!("sgdb4:{game_id}");
+    let key = format!("sgdb5:{game_id}");
     let cached = database::cache_get(&state.pool, &key, 30 * DAY).await;
     let known_id = database::cache_get(&state.pool, &format!("sgdbid:{game_id}"), i64::MAX)
         .await
@@ -1382,6 +1429,7 @@ pub fn run() {
             toggle_favorite,
             pick_executable,
             add_local_game,
+            add_library_game,
             remove_game,
             steam_details,
             steam_featured,
@@ -1471,6 +1519,21 @@ mod match_tests {
                 vec![cap(214933, "BioShock Infinite - Soundtrack"), cap(8870, "BioShock Infinite")]
             ),
             Some(8870)
+        );
+        // Must NEVER confuse "VI" with "Vice City" or "V" with "VI".
+        assert_eq!(
+            match_steam_result(
+                "Grand Theft Auto VI",
+                vec![cap(1546990, "Grand Theft Auto: Vice City – The Definitive Edition")]
+            ),
+            None
+        );
+        assert_eq!(
+            match_steam_result(
+                "Grand Theft Auto V",
+                vec![cap(999, "Grand Theft Auto VI")]
+            ),
+            None
         );
     }
 }

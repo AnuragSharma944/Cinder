@@ -214,10 +214,11 @@ async fn find_game(
     if found.is_none() {
         let list = search(key, title).await?;
         let want = normalize(title);
+        // Require an exact normalized title match so e.g. "Grand Theft Auto VI"
+        // never accidentally pulls artwork for "Grand Theft Auto: Vice City".
         found = list
             .iter()
             .find(|g| normalize(&g.name) == want)
-            .or(list.first())
             .map(|g| (g.id, g.name.clone()));
     }
     found.ok_or_else(|| "No match on SteamGridDB.".to_string())

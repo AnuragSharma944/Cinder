@@ -37,6 +37,7 @@ interface Ctx {
   igdbIdFor: (g: LibGame) => number | undefined;
   toggleFavorite: (id: string) => Promise<void>;
   removeGame: (id: string) => Promise<void>;
+  addToLibrary: (source: "steam" | "igdb" | "rawg", sourceId: string, title: string) => Promise<LibGame | null>;
   steamIdFor: (g: LibGame) => number | undefined;
   artFor: (g: LibGame) => GameArt;
   artTick: number;
@@ -144,6 +145,20 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
       setError(String(e));
     }
   }, []);
+
+  const addToLibrary = useCallback(
+    async (source: "steam" | "igdb" | "rawg", sourceId: string, title: string): Promise<LibGame | null> => {
+      try {
+        const added = await api.addLibraryGame(source, sourceId, title);
+        setGames(await api.getLibrary());
+        return added;
+      } catch (e) {
+        setError(String(e));
+        return null;
+      }
+    },
+    []
+  );
 
   // Epic, GOG, and local games have no Steam id, so look their Steam page up by
   // title (for details). Answers are saved, so this is quick after the first run.
@@ -285,7 +300,8 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
   const steamIdFor = (g: LibGame): number | undefined =>
     g.source === "steam" ? Number(g.sourceId) || undefined : steamIds[g.id];
 
-  const igdbIdFor = (g: LibGame): number | undefined => igdb[g.id]?.igdbId;
+  const igdbIdFor = (g: LibGame): number | undefined =>
+    g.source === "igdb" ? Number(g.sourceId) || undefined : igdb[g.id]?.igdbId;
 
   const artFor = (g: LibGame): GameArt => {
     const s = sgdb[g.id];
@@ -329,6 +345,7 @@ export function LibraryProvider({ children }: { children: ReactNode }) {
         igdbIdFor,
         toggleFavorite,
         removeGame,
+        addToLibrary,
         steamIdFor,
         artFor,
         artTick: sgdbTick,

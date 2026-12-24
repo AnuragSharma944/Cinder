@@ -113,3 +113,12 @@ export type CacheScope = "sgdb" | "rawg" | "igdb";
 
 export const clearIntegrationCache = (scope: CacheScope): Promise<number> =>
   inTauri() ? invoke<number>("clear_integration_cache", { scope }) : Promise.resolve(0);
+
+export const addLibraryGame = (
+  source: "steam" | "igdb" | "rawg",
+  sourceId: string,
+  title: string
+): Promise<LibGame> =>
+  inTauri()
+    ? invoke<LibGame>("add_library_game", { source, sourceId, title })
+    : Promise.reject(new Error("Adding games works in the desktop app."));

@@ -3,11 +3,12 @@ import { useLibrary } from "../library";
 import { useSettings } from "../settings";
 import ArtImg from "../components/ArtImg";
 import ConfirmDialog from "../components/ConfirmDialog";
-import DownloadDialog from "../components/DownloadDialog";
 import LogoImg from "../components/LogoImg";
+import Rail from "../components/Rail";
 import SavesCard from "../components/SavesCard";
+import { ChevronLeft, ChevronRight } from "../components/Icons";
 import { gradientFor, heroUrls, logoUrls } from "../lib/art";
-import { igdbCreds, igdbGame, type IgdbGame, type IgdbShot, type StoreLink } from "../lib/igdb";
+import { igdbCreds, igdbGame, type IgdbGame, type IgdbShot } from "../lib/igdb";
 import { rawgCred, rawgGame, rawgSearch } from "../lib/rawg";
 import { sgdbAssets, type SgdbAssets } from "../lib/sgdb";
 import { findSteamApp, steamDetails, type Details } from "../lib/steam";
@@ -46,8 +47,19 @@ export default function GamePage({
   const keys = igdbCreds(settings);
   const rKey = rawgCred(settings);
   const sgdbKey = settings.sgdbKey.trim();
-  const { games, launch, toggleFavorite, removeGame, steamIdFor, igdbIdFor, artFor, artTick, error } = useLibrary();
-  const game = gameId ? games.find((g) => g.id === gameId) : undefined;
+  const { games, launch, toggleFavorite, removeGame, addToLibrary, steamIdFor, igdbIdFor, artFor, artTick, error } = useLibrary();
+  const routeKey = routeIgdbId
+    ? `igdb:${routeIgdbId}`
+    : routeRawgId
+    ? `rawg:${routeRawgId}`
+    : appId
+    ? `steam:${appId}`
+    : undefined;
+  const game = gameId
+    ? games.find((g) => g.id === gameId)
+    : routeKey
+    ? games.find((g) => g.id === routeKey)
+    : undefined;
   const igdbId = routeIgdbId ?? (game ? igdbIdFor(game) : undefined);
 
   const [igdb, setIgdb] = useState<IgdbGame | null>(null);
@@ -58,7 +70,7 @@ export default function GamePage({
   const [details, setDetails] = useState<Details | null>(null);
   const [detailsError, setDetailsError] = useState<string | null>(null);
   const [shot, setShot] = useState<string | null>(null);
-  const [downloading, setDownloading] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
   const rawgLookupTitle = game?.title ?? igdb?.name ?? details?.name ?? "";
@@ -73,10 +85,9 @@ export default function GamePage({
         const hits = await rawgSearch(rKey, tidy(rawgLookupTitle));
         if (off || hits.length === 0) return;
         const target = normTitle(rawgLookupTitle);
-        const best =
-          hits.find((h) => normTitle(h.name) === target) ??
-          hits.find((h) => target && normTitle(h.name).includes(target)) ??
-          hits[0];
+        // Require an exact normalized title match so e.g. "GTA VI" never shows "GTA Vice City" shots.
+        const best = hits.find((h) => normTitle(h.name) === target);
+        if (!best) return;
         const rg = await rawgGame(rKey, best.id);
         if (!off && rg.screenshots.length > 0) {
           setRawgShots(rg.screenshots);
@@ -153,12 +164,28 @@ export default function GamePage({
     };
   }, [steamId]);
 
+  const shots =
+    dataSource === "rawg" && igdb?.screenshots.length
+      ? igdb.screenshots
+      : rawgShots.length > 0
+      ? rawgShots
+      : igdb?.screenshots.length
+      ? igdb.screenshots
+      : details?.screenshots ?? [];
+  const shotList = shots.slice(0, 8);
+  const shotIndex = shot ? shotList.findIndex((s) => s.full === shot) : -1;
+
   useEffect(() => {
     if (!shot) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setShot(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShot(null);
+      else if (e.key === "ArrowLeft" && shotIndex > 0) setShot(shotList[shotIndex - 1].full);
+      else if (e.key === "ArrowRight" && shotIndex >= 0 && shotIndex < shotList.length - 1)
+        setShot(shotList[shotIndex + 1].full);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [shot]);
+  }, [shot, shotIndex, shotList]);
 
   if (!game && !appId && !routeIgdbId && !routeRawgId) {
     return (
@@ -175,14 +202,6 @@ export default function GamePage({
   const publishers = details?.publishers ?? [];
   const releaseDate = igdb?.releaseDate || details?.releaseDate || "";
   const genres = igdb?.genres.length ? igdb.genres : details?.genres ?? [];
-  const shots =
-    dataSource === "rawg" && igdb?.screenshots.length
-      ? igdb.screenshots
-      : rawgShots.length > 0
-      ? rawgShots
-      : igdb?.screenshots.length
-      ? igdb.screenshots
-      : details?.screenshots ?? [];
 
   // For store-only pages (RAWG / IGDB / Steam), fetch transparent logo & hero from SteamGridDB
   // so games without a Steam store page (e.g. Control Resonant) still get crisp logos.
@@ -232,18 +251,19 @@ export default function GamePage({
       ? `${dataSource === "rawg" ? "RAWG rating" : "IGDB rating"} ${igdb.rating}/100 (${igdb.ratingCount.toLocaleString()} ratings)`
       : null;
 
-  // Stores that sell the game. Steam is added if we know its page but IGDB did not list it.
-  const stores: StoreLink[] = [...(igdb?.stores ?? [])];
-  if (steamId && !stores.some((s) => s.store === "steam")) {
-    stores.unshift({
-      store: "steam",
-      url: `https://store.steampowered.com/app/${steamId}`,
-      appId: String(steamId),
-    });
-  }
-
   const canRemove = !!game && (!game.installed || game.source === "local");
-  const needsDownload = !game || !game.installed;
+  const canAdd = !game && !!(routeIgdbId || routeRawgId || appId);
+  const handleAdd = async () => {
+    if (adding) return;
+    setAdding(true);
+    try {
+      if (routeIgdbId) await addToLibrary("igdb", String(routeIgdbId), title);
+      else if (routeRawgId) await addToLibrary("rawg", String(routeRawgId), title);
+      else if (appId) await addToLibrary("steam", String(appId), title);
+    } finally {
+      setAdding(false);
+    }
+  };
 
   return (
     <div className="gamepage">
@@ -270,9 +290,9 @@ export default function GamePage({
               Play
             </button>
           )}
-          {needsDownload && (
-            <button className="glass pill play" onClick={() => setDownloading(true)}>
-              Download
+          {canAdd && (
+            <button className="glass pill play" disabled={adding} onClick={handleAdd}>
+              {adding ? "Adding..." : "Add to Library"}
             </button>
           )}
           {game && (
@@ -332,31 +352,50 @@ export default function GamePage({
           {genres.length > 0 && <div><dt>Genres</dt><dd>{genres.join(", ")}</dd></div>}
         </dl>
 
-        {game && <SavesCard gameId={game.id} onSetup={onOpenSettings} />}
+        {game?.installed && <SavesCard gameId={game.id} onSetup={onOpenSettings} />}
 
-        {shots.length > 0 && (
-          <>
-            <h2 className="rail-title">Game Media</h2>
-            <div className="shots">
-              {shots.slice(0, 8).map((s) => (
-                <button key={s.full} className="shot" aria-label="View screenshot" onClick={() => setShot(s.full)}>
-                  <img src={s.thumb} alt="" loading="lazy" draggable={false} />
-                </button>
-              ))}
-            </div>
-          </>
+        {shotList.length > 0 && (
+          <Rail title="Game Media" className="shots" variant="page">
+            {shotList.map((s) => (
+              <button key={s.full} className="shot" aria-label="View screenshot" onClick={() => setShot(s.full)}>
+                <img src={s.thumb} alt="" loading="lazy" draggable={false} />
+              </button>
+            ))}
+          </Rail>
         )}
 
       </div>
 
       {shot && (
         <div className="lightbox" role="dialog" aria-modal="true" aria-label="Screenshot" onClick={() => setShot(null)}>
-          <img src={shot} alt="" />
+          {shotList.length > 1 && (
+            <button
+              className="glass round lb-arrow lb-prev"
+              aria-label="Previous screenshot"
+              disabled={shotIndex <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (shotIndex > 0) setShot(shotList[shotIndex - 1].full);
+              }}
+            >
+              <ChevronLeft />
+            </button>
+          )}
+          <img src={shot} alt="" onClick={(e) => e.stopPropagation()} />
+          {shotList.length > 1 && (
+            <button
+              className="glass round lb-arrow lb-next"
+              aria-label="Next screenshot"
+              disabled={shotIndex < 0 || shotIndex >= shotList.length - 1}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (shotIndex >= 0 && shotIndex < shotList.length - 1) setShot(shotList[shotIndex + 1].full);
+              }}
+            >
+              <ChevronRight />
+            </button>
+          )}
         </div>
-      )}
-
-      {downloading && (
-        <DownloadDialog title={title} stores={stores} onClose={() => setDownloading(false)} />
       )}
 
       {removing && game && (

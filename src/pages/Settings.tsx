@@ -66,9 +66,11 @@ const AccountIcon = () => (
   </svg>
 );
 
+const IS_DEV = import.meta.env.DEV;
+
 const SECTIONS: { id: Section; label: string; icon: () => ReactElement; color: string }[] = [
   { id: "appearance", label: "Appearance", icon: AppearanceIcon, color: "#64a8ff" },
-  { id: "integrations", label: "Integrations", icon: IntegrationsIcon, color: "#d58cff" },
+  ...(IS_DEV ? [{ id: "integrations" as Section, label: "Integrations", icon: IntegrationsIcon, color: "#d58cff" }] : []),
   { id: "saves", label: "Saves", icon: SavesIcon, color: "#5be08a" },
   { id: "account", label: "Account", icon: AccountIcon, color: "#7a8cff" },
   { id: "updates", label: "Updates", icon: UpdatesIcon, color: "#38d9f5" },
@@ -496,10 +498,12 @@ function SavesSettings() {
                   : "Save engine not found in this build."
                 : "Checking..."}
             </p>
-            <div className="key-row">
-              <button className="glass pill" onClick={() => load(savesStatus)}>Recheck</button>
-              <button className="glass pill" onClick={() => load(savesPickTool)}>Use custom engine</button>
-            </div>
+            {IS_DEV && (
+              <div className="key-row">
+                <button className="glass pill" onClick={() => load(savesStatus)}>Recheck</button>
+                <button className="glass pill" onClick={() => load(savesPickTool)}>Use custom engine</button>
+              </div>
+            )}
           </div>
 
           {error && <p className="error" role="alert">{error}</p>}
@@ -608,7 +612,9 @@ function AccountSettings() {
                 ? status.email ?? "Connected"
                 : status?.configured
                 ? "Ready to sign in using your system browser"
-                : "Add your Google Desktop OAuth Client ID below to sign in"}
+                : IS_DEV
+                ? "Add your Google Desktop OAuth Client ID below to sign in"
+                : "Google Sign-In is temporarily unavailable"}
             </p>
           </div>
         </div>
@@ -629,6 +635,9 @@ function AccountSettings() {
         </div>
       </section>
 
+      {!IS_DEV && message && <p className="hint ok" role="status" style={{ marginTop: 12 }}>{message}</p>}
+      {!IS_DEV && error && <p className="error" role="alert" style={{ marginTop: 12 }}>{error}</p>}
+
       {status?.signedIn && (
         <section className="glass panel upd-prefs" aria-label="Privacy note">
           <div className="row last">
@@ -636,7 +645,7 @@ function AccountSettings() {
               <span className="label">Data stays in your Google Drive</span>
               <p className="hint">
                 Cinder uses the limited <code>drive.file</code> scope, so it can only access save files it
-                creates inside your own Drive. Cloud backup &amp; restore controls are coming in the next step.
+                creates inside your own Drive. Open any game page to back up or restore your saves.
               </p>
             </div>
             <span className="upd-state on">
@@ -647,47 +656,49 @@ function AccountSettings() {
         </section>
       )}
 
-      <section className="glass panel upd-prefs" aria-labelledby="oauth-h">
-        <div className="row last stack">
-          <div>
-            <h2 id="oauth-h">Google Desktop OAuth setup</h2>
-            <p className="hint">
-              One-time setup in Google Cloud Console: create a project, enable the Google Drive API, configure
-              the OAuth consent screen (scope <code>drive.file</code>), and create a <strong>Desktop app</strong>{" "}
-              OAuth Client ID. Your session token is stored securely in Windows Credential Manager (never in
-              plain text).
-            </p>
+      {IS_DEV && (
+        <section className="glass panel upd-prefs" aria-labelledby="oauth-h">
+          <div className="row last stack">
+            <div>
+              <h2 id="oauth-h">Google Desktop OAuth setup</h2>
+              <p className="hint">
+                One-time setup in Google Cloud Console: create a project, enable the Google Drive API, configure
+                the OAuth consent screen (scope <code>drive.file</code>), and create a <strong>Desktop app</strong>{" "}
+                OAuth Client ID. Your session token is stored securely in Windows Credential Manager (never in
+                plain text).
+              </p>
+            </div>
+            <div className="key-row">
+              <input
+                className="glass field wide"
+                placeholder="Client ID (....apps.googleusercontent.com)"
+                aria-label="Google OAuth Client ID"
+                spellCheck={false}
+                autoComplete="off"
+                value={clientId}
+                onChange={(e) => setClientId(e.target.value)}
+              />
+              <input
+                className="glass field wide"
+                type="password"
+                placeholder={status?.hasSecret ? "Client Secret saved" : "Client Secret"}
+                aria-label="Google OAuth Client Secret"
+                spellCheck={false}
+                autoComplete="off"
+                value={clientSecret}
+                onChange={(e) => setClientSecret(e.target.value)}
+              />
+            </div>
+            <div className="key-row">
+              <button className="glass pill" disabled={busy !== null} onClick={saveClient}>
+                {busy === "save" ? "Saving..." : "Save OAuth client"}
+              </button>
+            </div>
+            {message && <p className="hint ok" role="status">{message}</p>}
+            {error && <p className="error" role="alert">{error}</p>}
           </div>
-          <div className="key-row">
-            <input
-              className="glass field wide"
-              placeholder="Client ID (....apps.googleusercontent.com)"
-              aria-label="Google OAuth Client ID"
-              spellCheck={false}
-              autoComplete="off"
-              value={clientId}
-              onChange={(e) => setClientId(e.target.value)}
-            />
-            <input
-              className="glass field wide"
-              type="password"
-              placeholder={status?.hasSecret ? "Client Secret saved" : "Client Secret"}
-              aria-label="Google OAuth Client Secret"
-              spellCheck={false}
-              autoComplete="off"
-              value={clientSecret}
-              onChange={(e) => setClientSecret(e.target.value)}
-            />
-          </div>
-          <div className="key-row">
-            <button className="glass pill" disabled={busy !== null} onClick={saveClient}>
-              {busy === "save" ? "Saving..." : "Save OAuth client"}
-            </button>
-          </div>
-          {message && <p className="hint ok" role="status">{message}</p>}
-          {error && <p className="error" role="alert">{error}</p>}
-        </div>
-      </section>
+        </section>
+      )}
     </>
   );
 }
@@ -844,11 +855,13 @@ function UpdatesSettings() {
 }
 
 export default function Settings({ initialSection }: { initialSection?: Section }) {
-  const [section, setSection] = useState<Section>(initialSection ?? "appearance");
+  const safeSection = (s?: Section): Section =>
+    !IS_DEV && s === "integrations" ? "appearance" : s ?? "appearance";
+  const [section, setSection] = useState<Section>(safeSection(initialSection));
   const { hasUpdate } = useUpdates();
 
   useEffect(() => {
-    if (initialSection) setSection(initialSection);
+    if (initialSection) setSection(safeSection(initialSection));
   }, [initialSection]);
 
   return (
@@ -875,7 +888,7 @@ export default function Settings({ initialSection }: { initialSection?: Section 
       <div className="settings-content">
         {section === "appearance" ? (
           <Appearance />
-        ) : section === "integrations" ? (
+        ) : section === "integrations" && IS_DEV ? (
           <Integrations />
         ) : section === "saves" ? (
           <SavesSettings />

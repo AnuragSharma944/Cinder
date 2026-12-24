@@ -263,49 +263,37 @@ pub async fn lists(key: &str, now: i64) -> Result<IgdbLists, String> {
     let recent_range = format!("{},{}", ymd(now - 180 * 86_400), ymd(now));
     let future_range = format!("{},{}", ymd(now + 86_400), ymd(now + 365 * 86_400));
 
-    let new_popular = get(
-        key,
-        "games",
-        &[
-            ("platforms", "4".into()),
-            ("dates", recent_range),
-            ("ordering", "-added".into()),
-            ("page_size", "24".into()),
-        ],
-    )
-    .await?;
-    let top_rated = get(
-        key,
-        "games",
-        &[
-            ("platforms", "4".into()),
-            ("ordering", "-metacritic".into()),
-            ("metacritic", "85,100".into()),
-            ("page_size", "24".into()),
-        ],
-    )
-    .await?;
-    let popular = get(
-        key,
-        "games",
-        &[
-            ("platforms", "4".into()),
-            ("ordering", "-added".into()),
-            ("page_size", "24".into()),
-        ],
-    )
-    .await?;
-    let upcoming = get(
-        key,
-        "games",
-        &[
-            ("platforms", "4".into()),
-            ("dates", future_range),
-            ("ordering", "-added".into()),
-            ("page_size", "24".into()),
-        ],
-    )
-    .await?;
+    let spawn_g = |params: Vec<(&'static str, String)>| {
+        let key = key.to_string();
+        tauri::async_runtime::spawn(async move { get(&key, "games", &params).await })
+    };
+    let h_np = spawn_g(vec![
+        ("platforms", "4".into()),
+        ("dates", recent_range),
+        ("ordering", "-added".into()),
+        ("page_size", "24".into()),
+    ]);
+    let h_tr = spawn_g(vec![
+        ("platforms", "4".into()),
+        ("ordering", "-metacritic".into()),
+        ("metacritic", "85,100".into()),
+        ("page_size", "24".into()),
+    ]);
+    let h_pop = spawn_g(vec![
+        ("platforms", "4".into()),
+        ("ordering", "-added".into()),
+        ("page_size", "24".into()),
+    ]);
+    let h_up = spawn_g(vec![
+        ("platforms", "4".into()),
+        ("dates", future_range),
+        ("ordering", "-added".into()),
+        ("page_size", "24".into()),
+    ]);
+    let new_popular = h_np.await.map_err(|e| e.to_string())??;
+    let top_rated = h_tr.await.map_err(|e| e.to_string())??;
+    let popular = h_pop.await.map_err(|e| e.to_string())??;
+    let upcoming = h_up.await.map_err(|e| e.to_string())??;
 
     Ok(IgdbLists {
         new_popular: parse_cards(&new_popular),

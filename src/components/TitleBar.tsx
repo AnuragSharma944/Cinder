@@ -25,9 +25,21 @@ export default function TitleBar(p: Props) {
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="lights">
-        <button className="tl tl-close" aria-label="Close" onClick={closeWindow} />
-        <button className="tl tl-min" aria-label="Minimize" onClick={minimizeWindow} />
-        <button className="tl tl-max" aria-label="Maximize" onClick={toggleMaximizeWindow} />
+        <button className="tl tl-close" aria-label="Close" onClick={closeWindow}>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M3.2 3.2l5.6 5.6M8.8 3.2l-5.6 5.6" />
+          </svg>
+        </button>
+        <button className="tl tl-min" aria-label="Minimize" onClick={minimizeWindow}>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2.8 6h6.4" />
+          </svg>
+        </button>
+        <button className="tl tl-max" aria-label="Maximize" onClick={toggleMaximizeWindow}>
+          <svg viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M3 8.8l5.8-5.8M5.6 3h3.2v3.2M6.4 9H3.2V5.8" />
+          </svg>
+        </button>
       </div>
 
       <button className="glass round hist hist-back" aria-label="Back" disabled={!p.canBack} onClick={p.back}>

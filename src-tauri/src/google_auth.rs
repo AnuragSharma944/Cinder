@@ -215,14 +215,68 @@ fn wait_for_callback(listener: TcpListener, expected_state: &str) -> Result<Stri
     }
 }
 
-// ---------- Public API ----------
+// ---------- Built-in Vercel OAuth proxy ----------
 
-pub async fn status(pool: &Pool) -> GoogleStatus {
-    let client_id = database::get_setting(pool, SETTING_CLIENT_ID)
+fn proxy_oauth_url() -> String {
+    format!("{}/api/google-oauth", crate::igdb::PROXY)
+}
+
+async fn fetch_proxy_client_id() -> Option<String> {
+    let resp = http_client()
+        .ok()?
+        .get(proxy_oauth_url())
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v = resp.json::<Value>().await.ok()?;
+    let configured = v.get("configured").and_then(|b| b.as_bool()).unwrap_or(false);
+    if !configured {
+        return None;
+    }
+    v.get("clientId")
+        .and_then(|s| s.as_str())
+        .map(str::trim)
+        .filter(|id| valid_client_id(id))
+        .map(String::from)
+}
+
+/// Resolves the Google Desktop OAuth Client ID: local override first, otherwise proxy.
+/// Returns `(client_id, using_proxy)`.
+async fn resolve_client_id(pool: &Pool) -> Option<(String, bool)> {
+    let local = database::get_setting(pool, SETTING_CLIENT_ID)
         .await
         .ok()
         .flatten()
         .unwrap_or_default();
+    if valid_client_id(&local) {
+        return Some((local.trim().to_string(), false));
+    }
+    fetch_proxy_client_id().await.map(|id| (id, true))
+}
+
+// ---------- Public API ----------
+
+pub async fn status(pool: &Pool) -> GoogleStatus {
+    let local_id = database::get_setting(pool, SETTING_CLIENT_ID)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    let has_local = valid_client_id(&local_id);
+    let proxy_id = if has_local {
+        None
+    } else {
+        fetch_proxy_client_id().await
+    };
+    let configured = has_local || proxy_id.is_some();
+    let client_id = if has_local {
+        local_id
+    } else {
+        String::new()
+    };
     let email = database::get_setting(pool, SETTING_EMAIL).await.ok().flatten().filter(|s| !s.is_empty());
     let name = database::get_setting(pool, SETTING_NAME).await.ok().flatten().filter(|s| !s.is_empty());
     let picture = database::get_setting(pool, SETTING_PICTURE).await.ok().flatten().filter(|s| !s.is_empty());
@@ -230,7 +284,7 @@ pub async fn status(pool: &Pool) -> GoogleStatus {
     let has_secret = cred_get(KEY_SECRET).is_some();
 
     GoogleStatus {
-        configured: valid_client_id(&client_id),
+        configured,
         signed_in: has_refresh && email.is_some(),
         client_id,
         has_secret,
@@ -266,13 +320,9 @@ pub async fn sign_in<F>(pool: &Pool, open_browser: F) -> Result<GoogleStatus, St
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
-    let client_id = database::get_setting(pool, SETTING_CLIENT_ID)
-        .await
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    if !valid_client_id(&client_id) {
-        return Err("Add your Google Desktop OAuth Client ID in Settings > Account first.".into());
-    }
+    let Some((client_id, use_proxy)) = resolve_client_id(pool).await else {
+        return Err("Google Sign-In is not configured yet.".into());
+    };
 
     let verifier = random_token(32)?;
     let challenge = pkce_challenge(&verifier);
@@ -306,26 +356,39 @@ where
         .map_err(|e| e.to_string())??;
 
     // Exchange authorization code for tokens (never log the response body).
-    let mut form: Vec<(&str, String)> = vec![
-        ("code", code),
-        ("client_id", client_id.trim().to_string()),
-        ("code_verifier", verifier),
-        ("redirect_uri", redirect),
-        ("grant_type", "authorization_code".into()),
-    ];
-    if let Some(secret) = cred_get(KEY_SECRET) {
-        form.push(("client_secret", secret));
-    }
-
-    let resp = http_client()?
-        .post(TOKEN_URL)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = if use_proxy {
+        http_client()?
+            .post(proxy_oauth_url())
+            .json(&serde_json::json!({
+                "grant_type": "authorization_code",
+                "code": code,
+                "code_verifier": verifier,
+                "redirect_uri": redirect,
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        let mut form: Vec<(&str, String)> = vec![
+            ("code", code),
+            ("client_id", client_id.trim().to_string()),
+            ("code_verifier", verifier),
+            ("redirect_uri", redirect),
+            ("grant_type", "authorization_code".into()),
+        ];
+        if let Some(secret) = cred_get(KEY_SECRET) {
+            form.push(("client_secret", secret));
+        }
+        http_client()?
+            .post(TOKEN_URL)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    };
     if !resp.status().is_success() {
         return Err(format!(
-            "Google token exchange failed (HTTP {}). Check your Desktop OAuth Client ID and optional secret.",
+            "Google token exchange failed (HTTP {}). Please try again.",
             resp.status().as_u16()
         ));
     }
@@ -365,29 +428,37 @@ where
 /// Silently refreshes an access token using the stored refresh token (used by Drive sync).
 #[allow(dead_code)]
 pub async fn access_token(pool: &Pool) -> Result<String, String> {
-    let client_id = database::get_setting(pool, SETTING_CLIENT_ID)
-        .await
-        .map_err(|e| e.to_string())?
-        .unwrap_or_default();
-    if !valid_client_id(&client_id) {
+    let Some((client_id, use_proxy)) = resolve_client_id(pool).await else {
         return Err("Google client is not configured.".into());
-    }
+    };
     let refresh = cred_get(KEY_REFRESH)
         .ok_or_else(|| "Not signed in to Google.".to_string())?;
-    let mut form: Vec<(&str, String)> = vec![
-        ("client_id", client_id.trim().to_string()),
-        ("refresh_token", refresh),
-        ("grant_type", "refresh_token".into()),
-    ];
-    if let Some(secret) = cred_get(KEY_SECRET) {
-        form.push(("client_secret", secret));
-    }
-    let resp = http_client()?
-        .post(TOKEN_URL)
-        .form(&form)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
+    let resp = if use_proxy {
+        http_client()?
+            .post(proxy_oauth_url())
+            .json(&serde_json::json!({
+                "grant_type": "refresh_token",
+                "refresh_token": refresh,
+            }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    } else {
+        let mut form: Vec<(&str, String)> = vec![
+            ("client_id", client_id.trim().to_string()),
+            ("refresh_token", refresh),
+            ("grant_type", "refresh_token".into()),
+        ];
+        if let Some(secret) = cred_get(KEY_SECRET) {
+            form.push(("client_secret", secret));
+        }
+        http_client()?
+            .post(TOKEN_URL)
+            .form(&form)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+    };
     if !resp.status().is_success() {
         return Err("Google session expired. Please sign in again in Settings > Account.".into());
     }

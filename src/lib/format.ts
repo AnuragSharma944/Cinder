@@ -24,6 +24,8 @@ export const SOURCE_LABEL: Record<string, string> = {
   steam: "Steam",
   epic: "Epic Games",
   gog: "GOG",
+  igdb: "IGDB",
+  rawg: "RAWG",
   local: "Added by you",
   demo: "Demo",
 };

@@ -124,6 +124,23 @@ pub async fn add_local(pool: &Pool, id: &str, title: &str, exe: &str, dir: &str)
     Ok(())
 }
 
+/// Adds a store/catalogue game to the library as not installed (bookmark).
+pub async fn add_to_library(pool: &Pool, id: &str, source: &str, source_id: &str, title: &str) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO local_games (id, source, source_id, title, install_dir, exe, installed, added_at)
+         VALUES (?, ?, ?, ?, '', '', 0, ?)
+         ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(id)
+    .bind(source)
+    .bind(source_id)
+    .bind(title)
+    .bind(now())
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 pub async fn local_games(pool: &Pool) -> Result<Vec<(String, String)>> {
     Ok(
         sqlx::query_as::<_, (String, String)>("SELECT id, exe FROM local_games WHERE source = 'local'")
