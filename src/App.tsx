@@ -4,6 +4,8 @@ import { LibraryProvider } from "./library";
 import { ProfileProvider } from "./profile";
 import { UpdateProvider } from "./updates";
 import { SocialProvider, useSocial } from "./social";
+import { NotificationsProvider } from "./notifications";
+import { DownloadsProvider } from "./downloads";
 import TitleBar from "./components/TitleBar";
 import UpdateToast from "./components/UpdateToast";
 import StartupSplash from "./components/StartupSplash";
@@ -18,6 +20,7 @@ import Profile from "./pages/Profile";
 import FriendsPage from "./pages/FriendsPage";
 import FriendProfile from "./pages/FriendProfile";
 import SearchPage from "./pages/SearchPage";
+import Downloads from "./pages/Downloads";
 import Stub from "./pages/Stub";
 import type { Page, Route } from "./types";
 
@@ -92,6 +95,8 @@ export default function App() {
           rawgId={route.rawgId}
           onBack={back}
           onOpenSettings={() => go({ page: "settings", section: "integrations" })}
+          onOpenSources={() => go({ page: "settings", section: "sources" })}
+          onOpenDownloads={() => go({ page: "downloads" })}
         />
       );
       break;
@@ -123,6 +128,9 @@ export default function App() {
         />
       );
       break;
+    case "downloads":
+      page = <Downloads />;
+      break;
     default:
       page = <Stub route={route} />;
   }
@@ -132,6 +140,8 @@ export default function App() {
       <ProfileProvider>
       <LibraryProvider>
       <SocialProvider>
+      <NotificationsProvider>
+      <DownloadsProvider>
       <UpdateProvider>
         <TitleBar
           route={route}
@@ -157,6 +167,8 @@ export default function App() {
         <SocialOverlays go={go} />
         <StartupSplash />
       </UpdateProvider>
+      </DownloadsProvider>
+      </NotificationsProvider>
       </SocialProvider>
       </LibraryProvider>
       </ProfileProvider>

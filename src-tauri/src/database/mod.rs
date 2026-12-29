@@ -12,7 +12,7 @@ mod settings;
 pub use cache::{cache_clear_prefixes, cache_get, cache_put};
 pub use games::*;
 pub use profile::{
-    get_profile, save_profile, set_image_path, set_use_avatar_as_banner, LocalProfile,
+    get_profile, reset_profile, save_profile, set_image_path, set_use_avatar_as_banner, LocalProfile,
 };
 pub use settings::{ensure_device, get_setting, set_setting, Device};
 

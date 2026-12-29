@@ -52,6 +52,20 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item ludusavi-ext/ludusavi.exe src-tauri/binaries/ludusavi-x86_64-pc-windows-msvc.exe -Force
 
+      - name: Fetch verified aria2c sidecar
+        shell: pwsh
+        run: |
+          $url = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip"
+          $expected = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
+          Invoke-WebRequest -Uri $url -OutFile aria2.zip
+          $actual = (Get-FileHash aria2.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "aria2 SHA256 mismatch: $actual" }
+          Expand-Archive -Path aria2.zip -DestinationPath aria2-ext -Force
+          $exe = Get-ChildItem aria2-ext -Filter "aria2c.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "aria2c.exe not found in archive" }
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item $exe.FullName src-tauri/binaries/aria2c-x86_64-pc-windows-msvc.exe -Force
+
       - name: Build and publish signed Windows release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -61,7 +75,7 @@ jobs:
         with:
           tagName: v__VERSION__
           releaseName: "Cinder v__VERSION__"
-          releaseBody: "What's new in v0.1.5:\n- Friends list with live status (Playing / Online), friend requests, and full Friends page\n- One-time unique @username claim after Google Sign-In (generic handle until set, permanently locked once chosen)\n- Private friend profile showcase (banner, bio, playtime, favorite games, most played)\n- Steam local playtime sync (no API key needed)\n- Dedicated Search page with Trending Now and Recommended discovery rails\n- Smoother animations across page switches, drawers, dialogs, and lightbox"
+          releaseBody: "What's new in v0.1.6:\n- General-purpose Downloads manager powered by bundled aria2c v1.37.0 (magnet links, .torrent files, and direct HTTP/HTTPS URLs) with persistent DHT, metadata caching, and auto-cleanup of finished metadata stubs\n- Collapsible + Custom Download button, bold horizontal download cards with auto-artwork, ambient backdrop wash, liquid emerald progress bar, and fixed Windows Open Folder action\n- Custom HTTPS JSON Sources tab in Settings (up to 50 MB / 50k items) with smart normalized title matching and multi-source picker dialog on Game Pages\n- Notifications bell button with morph animation, smoked-glass dropdown, live friend requests, and completed download alerts\n- Expanded PC game scanner: added Riot Games (VALORANT, League of Legends, TFT) and Ubisoft Connect, plus improved Epic Games detection\n- Fixed profile, avatar, banner, and favorites carryover when switching Google accounts (per-account local snapshots + clean reset)\n- Cleaner Home page (single-viewport Continue Playing shelf, no scroll), removed store badges from Catalogue/Search cards, and smoother animations"
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

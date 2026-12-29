@@ -21,6 +21,11 @@ pub fn scan_all() -> Vec<Found> {
     out.extend(scan_steam());
     out.extend(scan_epic());
     out.extend(scan_gog());
+    out.extend(scan_riot());
+    out.extend(scan_ubisoft());
+    // Deduplicate by (source, source_id) in case a launcher writes both manifest + registry/dat.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|f| seen.insert((f.source, f.source_id.clone())));
     out
 }
 
@@ -211,48 +216,289 @@ fn scan_steam() -> Vec<Found> {
 
 // ---------- Epic Games ----------
 
-fn scan_epic() -> Vec<Found> {
-    let dir = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        if entry.path().extension().and_then(|e| e.to_str()) != Some("item") {
-            continue;
+fn epic_manifest_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        let p = PathBuf::from(pd)
+            .join("Epic")
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests");
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
         }
-        let Ok(text) = fs::read_to_string(entry.path()) else {
+    }
+    #[cfg(windows)]
+    {
+        use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+        if let Ok(k) = RegKey::predef(HKEY_LOCAL_MACHINE)
+            .open_subkey("SOFTWARE\\WOW6432Node\\Epic Games\\EpicGamesLauncher")
+        {
+            if let Ok(app_data) = k.get_value::<String, _>("AppDataPath") {
+                let p = PathBuf::from(app_data).join("Manifests");
+                if p.is_dir() && !dirs.contains(&p) {
+                    dirs.push(p);
+                }
+            }
+        }
+    }
+    let fallback = PathBuf::from(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests");
+    if fallback.is_dir() && !dirs.contains(&fallback) {
+        dirs.push(fallback);
+    }
+    dirs
+}
+
+fn parse_epic_manifest(v: &serde_json::Value) -> Option<Found> {
+    let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let (app_name, title, location) = (get("AppName"), get("DisplayName"), get("InstallLocation"));
+    if app_name.is_empty() || title.is_empty() {
+        return None;
+    }
+    if v.get("bIsIncompleteInstall").and_then(|x| x.as_bool()).unwrap_or(false) {
+        return None;
+    }
+    // Skip DLC/add-ons whose MainGameAppName points to a different base app.
+    let main_app = get("MainGameAppName");
+    if !main_app.is_empty() && main_app != app_name {
+        return None;
+    }
+    // Skip pure Unreal Engine editor plugins / redistributables.
+    let lower_title = title.to_ascii_lowercase();
+    if lower_title.starts_with("unreal engine")
+        || lower_title.contains("redistributable")
+        || lower_title.contains("quixel bridge")
+    {
+        return None;
+    }
+    Some(Found {
+        source: "epic",
+        source_id: app_name,
+        title,
+        install_dir: location,
+        exe: String::new(),
+        size_bytes: v.get("InstallSize").and_then(|x| x.as_i64()).unwrap_or(0),
+        last_played: 0,
+        playtime_secs: 0,
+    })
+}
+
+fn scan_epic() -> Vec<Found> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    for dir in epic_manifest_dirs() {
+        let Ok(entries) = fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            if entry.path().extension().and_then(|e| e.to_str()) != Some("item") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(entry.path()) else {
+                continue;
+            };
+            let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+                continue;
+            };
+            if let Some(f) = parse_epic_manifest(&v) {
+                if seen.insert(f.source_id.clone()) {
+                    out.push(f);
+                }
+            }
+        }
+    }
+
+    // Fallback: Epic's `LauncherInstalled.dat` (sometimes populated when manifests live on custom drives).
+    let mut dat_paths = Vec::new();
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        dat_paths.push(
+            PathBuf::from(pd)
+                .join("Epic")
+                .join("UnrealEngineLauncher")
+                .join("LauncherInstalled.dat"),
+        );
+    }
+    dat_paths.push(PathBuf::from(
+        r"C:\ProgramData\Epic\UnrealEngineLauncher\LauncherInstalled.dat",
+    ));
+    for dat in dat_paths {
+        let Ok(text) = fs::read_to_string(&dat) else {
             continue;
         };
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
-        let get = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
-        let (app_name, title, location) = (get("AppName"), get("DisplayName"), get("InstallLocation"));
-        if app_name.is_empty() || title.is_empty() {
+        let Some(list) = v.get("InstallationList").and_then(|x| x.as_array()) else {
+            continue;
+        };
+        for item in list {
+            let app_name = item.get("AppName").and_then(|x| x.as_str()).unwrap_or("");
+            let location = item.get("InstallLocation").and_then(|x| x.as_str()).unwrap_or("");
+            if app_name.is_empty() || location.is_empty() || seen.contains(app_name) {
+                continue;
+            }
+            if app_name.starts_with("UE_") || app_name.eq_ignore_ascii_case("FabPlugin") {
+                continue;
+            }
+            let title = Path::new(location)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(app_name)
+                .to_string();
+            seen.insert(app_name.to_string());
+            out.push(Found {
+                source: "epic",
+                source_id: app_name.to_string(),
+                title,
+                install_dir: location.to_string(),
+                exe: String::new(),
+                size_bytes: 0,
+                last_played: 0,
+                playtime_secs: 0,
+            });
+        }
+    }
+
+    out
+}
+
+// ---------- Riot Games (VALORANT, League of Legends, TFT, etc.) ----------
+
+pub fn riot_client_exe() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(pd) = std::env::var("PROGRAMDATA") {
+        candidates.push(PathBuf::from(pd).join("Riot Games").join("RiotClientInstalls.json"));
+    }
+    candidates.push(PathBuf::from(r"C:\ProgramData\Riot Games\RiotClientInstalls.json"));
+    for json_path in candidates {
+        let Ok(text) = fs::read_to_string(&json_path) else {
+            continue;
+        };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            continue;
+        };
+        for key in ["rc_default", "rc_live", "rc_beta"] {
+            if let Some(s) = v.get(key).and_then(|x| x.as_str()) {
+                let p = PathBuf::from(s);
+                if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    let fallback = PathBuf::from(r"C:\Riot Games\Riot Client\RiotClientServices.exe");
+    fallback.is_file().then_some(fallback)
+}
+
+fn parse_riot_product_from_uninstall(cmd: &str) -> Option<String> {
+    let marker = "--uninstall-product=";
+    let rest = cmd.split(marker).nth(1)?;
+    let product = rest.split_whitespace().next()?.trim_matches('"').trim();
+    (!product.is_empty()).then(|| product.to_string())
+}
+
+#[cfg(windows)]
+fn scan_riot() -> Vec<Found> {
+    use winreg::{
+        enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE},
+        RegKey,
+    };
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let roots = [
+        (HKEY_CURRENT_USER, "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+        (HKEY_LOCAL_MACHINE, "SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"),
+    ];
+    for (hive, sub) in roots {
+        let Ok(uninstall) = RegKey::predef(hive).open_subkey(sub) else {
+            continue;
+        };
+        for name in uninstall.enum_keys().flatten() {
+            if !name.starts_with("Riot Game ") {
+                continue;
+            }
+            let Ok(k) = uninstall.open_subkey(&name) else {
+                continue;
+            };
+            let title: String = k.get_value("DisplayName").unwrap_or_default();
+            let dir: String = k.get_value("InstallLocation").unwrap_or_default();
+            let uninst: String = k.get_value("UninstallString").unwrap_or_default();
+            if title.is_empty() || title.eq_ignore_ascii_case("Riot Client") {
+                continue;
+            }
+            let product = parse_riot_product_from_uninstall(&uninst).unwrap_or_else(|| {
+                name.trim_start_matches("Riot Game ")
+                    .trim()
+                    .to_ascii_lowercase()
+                    .replace(' ', "_")
+            });
+            if !seen.insert(product.clone()) {
+                continue;
+            }
+            out.push(Found {
+                source: "riot",
+                source_id: product,
+                title,
+                install_dir: dir,
+                exe: String::new(),
+                size_bytes: 0,
+                last_played: 0,
+                playtime_secs: 0,
+            });
+        }
+    }
+    out
+}
+
+#[cfg(not(windows))]
+fn scan_riot() -> Vec<Found> {
+    Vec::new()
+}
+
+// ---------- Ubisoft Connect ----------
+
+#[cfg(windows)]
+fn scan_ubisoft() -> Vec<Found> {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    let Ok(installs) =
+        RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey("SOFTWARE\\WOW6432Node\\Ubisoft\\Launcher\\Installs")
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for id in installs.enum_keys().flatten() {
+        let Ok(k) = installs.open_subkey(&id) else {
+            continue;
+        };
+        let dir: String = k.get_value("InstallDir").unwrap_or_default();
+        let trimmed = dir.trim_end_matches(&['\\', '/'][..]);
+        if trimmed.is_empty() || !Path::new(trimmed).exists() {
             continue;
         }
-        // Skip add-ons and tools: keep entries tagged "games" (or untagged).
-        let is_game = v
-            .get("AppCategories")
-            .and_then(|c| c.as_array())
-            .map(|a| a.iter().any(|x| x.as_str() == Some("games")))
-            .unwrap_or(true);
-        if !is_game {
-            continue;
-        }
+        let title = Path::new(trimmed)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&id)
+            .to_string();
         out.push(Found {
-            source: "epic",
-            source_id: app_name,
+            source: "ubisoft",
+            source_id: id,
             title,
-            install_dir: location,
+            install_dir: trimmed.to_string(),
             exe: String::new(),
-            size_bytes: v.get("InstallSize").and_then(|x| x.as_i64()).unwrap_or(0),
+            size_bytes: 0,
             last_played: 0,
             playtime_secs: 0,
         });
     }
     out
+}
+
+#[cfg(not(windows))]
+fn scan_ubisoft() -> Vec<Found> {
+    Vec::new()
 }
 
 // ---------- GOG ----------
@@ -428,6 +674,36 @@ mod tests {
         assert_eq!(id, "3240220");
         assert!(icon.to_string_lossy().ends_with("06b52e09.ico"));
         assert!(parse_steam_url_shortcut("URL=https://example.com\nIconFile=a.exe").is_none());
+    }
+
+    #[test]
+    fn parses_epic_manifest_without_strict_category_drop() {
+        let m = serde_json::json!({
+            "AppName": "Sugar",
+            "DisplayName": "Rocket League",
+            "InstallLocation": "D:\\Epic\\RocketLeague",
+            "AppCategories": ["public", "applications"],
+            "MainGameAppName": "Sugar",
+            "bIsIncompleteInstall": false,
+            "InstallSize": 32000000000i64
+        });
+        let f = parse_epic_manifest(&m).expect("must accept valid Epic game even without 'games' category");
+        assert_eq!(f.title, "Rocket League");
+        assert_eq!(f.source, "epic");
+
+        let dlc = serde_json::json!({
+            "AppName": "DLC1",
+            "DisplayName": "Bonus Pack",
+            "InstallLocation": "D:\\Epic\\DLC1",
+            "MainGameAppName": "Sugar"
+        });
+        assert!(parse_epic_manifest(&dlc).is_none());
+    }
+
+    #[test]
+    fn parses_riot_product_from_uninstall_command() {
+        let cmd = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=valorant --uninstall-patchline=live"#;
+        assert_eq!(parse_riot_product_from_uninstall(cmd).as_deref(), Some("valorant"));
     }
 
     #[test]

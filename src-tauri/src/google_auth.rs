@@ -11,11 +11,12 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::net::TcpListener;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crate::database::{self, Pool};
@@ -34,6 +35,151 @@ const SETTING_CLIENT_ID: &str = "google_client_id";
 const SETTING_EMAIL: &str = "google_email";
 const SETTING_NAME: &str = "google_name";
 const SETTING_PICTURE: &str = "google_picture";
+const SETTING_ACTIVE_ACCOUNT: &str = "google_active_account";
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct AccountSnapshot {
+    display_name: String,
+    bio: String,
+    accent_color: String,
+    use_avatar_as_banner: bool,
+    has_avatar: bool,
+    has_banner: bool,
+    favorite_ids: Vec<String>,
+}
+
+/// Privacy-safe folder key derived from the normalized account email (SHA-256 prefix).
+pub fn account_key(email: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(email.trim().to_ascii_lowercase().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(24);
+    for b in &digest[..12] {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn is_valid_account_key(key: &str) -> bool {
+    key.len() == 24 && key.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn account_dir(data_dir: &Path, key: &str) -> std::path::PathBuf {
+    data_dir.join("accounts").join(key)
+}
+
+async fn wipe_local_account_state(pool: &Pool, data_dir: &Path) {
+    let prof_dir = data_dir.join("profile");
+    let _ = std::fs::remove_file(prof_dir.join("avatar.png"));
+    let _ = std::fs::remove_file(prof_dir.join("banner.png"));
+    let _ = database::reset_profile(pool).await;
+    let _ = database::clear_favorites(pool).await;
+}
+
+/// Saves the current local profile, avatar/banner, and favorite games under `key`,
+/// then resets the active local state so the next account starts completely clean.
+pub async fn save_and_reset_account(pool: &Pool, data_dir: &Path, key: &str) {
+    if is_valid_account_key(key) {
+        if let Ok(prof) = database::get_profile(pool).await {
+            let favs = database::favorite_ids(pool).await.unwrap_or_default();
+            let dir = account_dir(data_dir, key);
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let prof_dir = data_dir.join("profile");
+                let src_avatar = prof_dir.join("avatar.png");
+                let src_banner = prof_dir.join("banner.png");
+                let dst_avatar = dir.join("avatar.png");
+                let dst_banner = dir.join("banner.png");
+
+                let has_avatar = prof.avatar_path.is_some()
+                    && src_avatar.is_file()
+                    && std::fs::copy(&src_avatar, &dst_avatar).is_ok();
+                if !has_avatar {
+                    let _ = std::fs::remove_file(&dst_avatar);
+                }
+
+                let has_banner = prof.banner_path.is_some()
+                    && src_banner.is_file()
+                    && std::fs::copy(&src_banner, &dst_banner).is_ok();
+                if !has_banner {
+                    let _ = std::fs::remove_file(&dst_banner);
+                }
+
+                let snap = AccountSnapshot {
+                    display_name: prof.display_name,
+                    bio: prof.bio,
+                    accent_color: prof.accent_color,
+                    use_avatar_as_banner: prof.use_avatar_as_banner,
+                    has_avatar,
+                    has_banner,
+                    favorite_ids: favs,
+                };
+                if let Ok(json) = serde_json::to_vec(&snap) {
+                    let tmp = dir.join("snapshot.json.tmp");
+                    if std::fs::write(&tmp, json).is_ok() {
+                        let _ = std::fs::rename(&tmp, dir.join("snapshot.json"));
+                    }
+                }
+            }
+        }
+    }
+    wipe_local_account_state(pool, data_dir).await;
+}
+
+/// Switches local profile and favorite games to match `email`:
+/// preserves any previous account in a snapshot, starts fresh for new accounts,
+/// and restores saved state when switching back to a previously used account.
+pub async fn switch_local_account(pool: &Pool, data_dir: &Path, email: &str) {
+    let trimmed = email.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let new_key = account_key(trimmed);
+    let prev_key = database::get_setting(pool, SETTING_ACTIVE_ACCOUNT)
+        .await
+        .ok()
+        .flatten()
+        .filter(|s| is_valid_account_key(s));
+
+    if prev_key.as_deref() == Some(new_key.as_str()) {
+        return;
+    }
+
+    if let Some(prev) = prev_key {
+        save_and_reset_account(pool, data_dir, &prev).await;
+    } else {
+        wipe_local_account_state(pool, data_dir).await;
+    }
+
+    let dir = account_dir(data_dir, &new_key);
+    let snap_path = dir.join("snapshot.json");
+    if let Ok(raw) = std::fs::read(&snap_path) {
+        if let Ok(snap) = serde_json::from_slice::<AccountSnapshot>(&raw) {
+            let _ = database::save_profile(pool, &snap.display_name, &snap.bio, &snap.accent_color).await;
+            let _ = database::set_use_avatar_as_banner(pool, snap.use_avatar_as_banner).await;
+
+            let prof_dir = data_dir.join("profile");
+            let _ = std::fs::create_dir_all(&prof_dir);
+            if snap.has_avatar {
+                let src = dir.join("avatar.png");
+                let dst = prof_dir.join("avatar.png");
+                if src.is_file() && std::fs::copy(&src, &dst).is_ok() {
+                    let _ = database::set_image_path(pool, "avatar", Some(&dst.to_string_lossy())).await;
+                }
+            }
+            if snap.has_banner {
+                let src = dir.join("banner.png");
+                let dst = prof_dir.join("banner.png");
+                if src.is_file() && std::fs::copy(&src, &dst).is_ok() {
+                    let _ = database::set_image_path(pool, "banner", Some(&dst.to_string_lossy())).await;
+                }
+            }
+            let _ = database::replace_favorites(pool, &snap.favorite_ids).await;
+        }
+    }
+
+    let _ = database::set_setting(pool, SETTING_ACTIVE_ACCOUNT, &new_key).await;
+}
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -469,7 +615,7 @@ pub async fn access_token(pool: &Pool) -> Result<String, String> {
         .ok_or_else(|| "Google returned no access token.".to_string())
 }
 
-pub async fn sign_out(pool: &Pool) -> Result<GoogleStatus, String> {
+pub async fn sign_out(pool: &Pool, data_dir: &Path) -> Result<GoogleStatus, String> {
     if let Some(refresh) = cred_get(KEY_REFRESH) {
         // Best-effort revoke; local sign-out always succeeds even when offline.
         if let Ok(client) = http_client() {
@@ -477,6 +623,29 @@ pub async fn sign_out(pool: &Pool) -> Result<GoogleStatus, String> {
         }
     }
     cred_delete(KEY_REFRESH);
+
+    let key = database::get_setting(pool, SETTING_ACTIVE_ACCOUNT)
+        .await
+        .ok()
+        .flatten()
+        .filter(|s| is_valid_account_key(s))
+        .or_else(|| None);
+    let key = match key {
+        Some(k) => Some(k),
+        None => database::get_setting(pool, SETTING_EMAIL)
+            .await
+            .ok()
+            .flatten()
+            .filter(|e| !e.trim().is_empty())
+            .map(|e| account_key(&e)),
+    };
+    if let Some(k) = key {
+        save_and_reset_account(pool, data_dir, &k).await;
+    } else {
+        wipe_local_account_state(pool, data_dir).await;
+    }
+
+    let _ = database::set_setting(pool, SETTING_ACTIVE_ACCOUNT, "").await;
     let _ = database::set_setting(pool, SETTING_EMAIL, "").await;
     let _ = database::set_setting(pool, SETTING_NAME, "").await;
     let _ = database::set_setting(pool, SETTING_PICTURE, "").await;
@@ -496,7 +665,7 @@ pub async fn sync_profile_defaults(pool: &Pool, data_dir: &std::path::Path) -> R
     let is_default_name = profile.display_name.trim().is_empty() || profile.display_name == "Player";
     if is_default_name {
         if let Some(g_name) = st.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let safe_name: String = g_name.chars().take(32).collect();
+            let safe_name: String = g_name.chars().take(24).collect();
             if let Ok(updated) = database::save_profile(pool, &safe_name, &profile.bio, &profile.accent_color).await {
                 profile = updated;
             }
@@ -567,5 +736,62 @@ mod tests {
         assert!(valid_client_id("1234567890-abcdefg.apps.googleusercontent.com"));
         assert!(!valid_client_id("not-a-client-id"));
         assert!(!valid_client_id("bad id.apps.googleusercontent.com"));
+    }
+
+    #[test]
+    fn account_key_is_stable_and_case_insensitive() {
+        let a = account_key("User@Example.COM ");
+        let b = account_key("user@example.com");
+        let c = account_key("other@example.com");
+        assert_eq!(a, b);
+        assert_ne!(a, c);
+        assert!(is_valid_account_key(&a));
+    }
+
+    #[tokio::test]
+    async fn switching_accounts_isolates_and_restores_profile_and_favorites() {
+        let pool = database::test_pool().await;
+        let tmp = std::env::temp_dir().join(format!("cinder-acct-test-{}", uuid::Uuid::new_v4().simple()));
+        let prof_dir = tmp.join("profile");
+        std::fs::create_dir_all(&prof_dir).unwrap();
+        let avatar_file = prof_dir.join("avatar.png");
+        std::fs::write(&avatar_file, b"avatar-a").unwrap();
+
+        database::add_to_library(&pool, "steam:1", "steam", "1", "Game A").await.unwrap();
+        database::add_to_library(&pool, "steam:2", "steam", "2", "Game B").await.unwrap();
+
+        // Account A signs in first, then customizes profile, avatar, & favorites game 1.
+        switch_local_account(&pool, &tmp, "a@example.com").await;
+        std::fs::create_dir_all(&prof_dir).unwrap();
+        std::fs::write(&avatar_file, b"avatar-a").unwrap();
+        database::save_profile(&pool, "Account A", "Bio A", "#34c759").await.unwrap();
+        database::set_image_path(&pool, "avatar", Some(&avatar_file.to_string_lossy())).await.unwrap();
+        database::toggle_favorite(&pool, "steam:1").await.unwrap();
+
+        // Sign out / switch to Account B: nothing from A leaks into B.
+        switch_local_account(&pool, &tmp, "b@example.com").await;
+        let pb = database::get_profile(&pool).await.unwrap();
+        assert_eq!(pb.display_name, "Player");
+        assert_eq!(pb.bio, "");
+        assert_eq!(pb.accent_color, "#0a84ff");
+        assert!(pb.avatar_path.is_none());
+        assert!(!avatar_file.exists());
+        assert!(database::favorite_ids(&pool).await.unwrap().is_empty());
+
+        // Account B favorites game 2 and sets its own name.
+        database::save_profile(&pool, "Account B", "Bio B", "#ff375f").await.unwrap();
+        database::toggle_favorite(&pool, "steam:2").await.unwrap();
+
+        // Switch back to Account A: A's name, bio, avatar, and favorite game 1 come back.
+        switch_local_account(&pool, &tmp, "a@example.com").await;
+        let pa = database::get_profile(&pool).await.unwrap();
+        assert_eq!(pa.display_name, "Account A");
+        assert_eq!(pa.bio, "Bio A");
+        assert_eq!(pa.accent_color, "#34c759");
+        assert!(pa.avatar_path.is_some());
+        assert_eq!(std::fs::read(&avatar_file).unwrap(), b"avatar-a");
+        assert_eq!(database::favorite_ids(&pool).await.unwrap(), vec!["steam:1".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

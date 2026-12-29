@@ -5,9 +5,11 @@ import {
   toggleMaximizeWindow,
 } from "../lib/window";
 import { useSocial } from "../social";
+import { useNotifications } from "../notifications";
 import { ChevronLeft, ChevronRight, FriendsIcon } from "./Icons";
 import Avatar from "./Avatar";
 import NavBar from "./NavBar";
+import NotificationsMenu from "./NotificationsMenu";
 
 interface Props {
   route: Route;
@@ -26,6 +28,7 @@ interface Props {
 
 export default function TitleBar(p: Props) {
   const { setDrawerOpen, pendingCount } = useSocial();
+  const { unreadCount, open: notifOpen, setOpen: setNotifOpen, markAllRead } = useNotifications();
   return (
     <header className="titlebar" data-tauri-drag-region>
       <div className="lights">
@@ -57,6 +60,22 @@ export default function TitleBar(p: Props) {
 
       <div className="right">
         <button
+          className="glass round notif-btn"
+          aria-label="Notifications"
+          title="Notifications"
+          onClick={() => {
+            const next = !notifOpen;
+            setNotifOpen(next);
+            if (next && unreadCount > 0) markAllRead();
+          }}
+        >
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+            <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+          </svg>
+          {unreadCount > 0 && <i className="dot" />}
+        </button>
+        <button
           className="glass round friends"
           aria-label="Friends"
           title="Friends"
@@ -68,6 +87,7 @@ export default function TitleBar(p: Props) {
         <button className="glass round profile-btn" aria-label="Profile" onClick={() => p.go({ page: "profile" })}>
           <Avatar size={30} />
         </button>
+        <NotificationsMenu go={p.go} />
       </div>
     </header>
   );

@@ -11,6 +11,18 @@ import {
 import { igdbCheck, igdbKeys, openStoreLink } from "../lib/igdb";
 import { rawgCheck, rawgKey } from "../lib/rawg";
 import { savesPickDir, savesPickTool, savesStatus, type SavesStatus } from "../lib/saves";
+import {
+  pickPreferredUri,
+  sourcesAdd,
+  sourcesList,
+  sourcesRefresh,
+  sourcesRemove,
+  sourcesSearch,
+  sourcesToggle,
+  type DownloadSource,
+  type SourceEntry,
+} from "../lib/sources";
+import { useDownloads } from "../downloads";
 import { useLibrary } from "../library";
 import { useProfile } from "../profile";
 import { useSocial } from "../social";
@@ -67,11 +79,20 @@ const AccountIcon = () => (
   </svg>
 );
 
+const SourcesIcon = () => (
+  <svg {...svg}>
+    <path d="M4 11a9 9 0 0 1 9 9" />
+    <path d="M4 4a16 16 0 0 1 16 16" />
+    <circle cx="5" cy="19" r="1" fill="currentColor" stroke="none" />
+  </svg>
+);
+
 const IS_DEV = import.meta.env.DEV;
 
 const SECTIONS: { id: Section; label: string; icon: () => ReactElement; color: string }[] = [
   { id: "appearance", label: "Appearance", icon: AppearanceIcon, color: "#64a8ff" },
   ...(IS_DEV ? [{ id: "integrations" as Section, label: "Integrations", icon: IntegrationsIcon, color: "#d58cff" }] : []),
+  { id: "sources", label: "Sources", icon: SourcesIcon, color: "#ffb84d" },
   { id: "saves", label: "Saves", icon: SavesIcon, color: "#5be08a" },
   { id: "account", label: "Account", icon: AccountIcon, color: "#7a8cff" },
   { id: "updates", label: "Updates", icon: UpdatesIcon, color: "#38d9f5" },
@@ -525,6 +546,7 @@ function formatBytes(n: number): string {
 
 function AccountSettings() {
   const { reload: reloadProfile } = useProfile();
+  const { reload: reloadLibrary } = useLibrary();
   const { refresh: refreshSocial } = useSocial();
   const [status, setStatus] = useState<GoogleStatus | null>(null);
   const [clientId, setClientId] = useState("");
@@ -566,6 +588,7 @@ function AccountSettings() {
       const s = await googleSignIn();
       setStatus(s);
       await reloadProfile();
+      await reloadLibrary();
       await refreshSocial(true);
       setMessage("Connected to Google. Your default name and avatar are synced (editable in Profile).");
     } catch (e) {
@@ -583,8 +606,10 @@ function AccountSettings() {
     try {
       const s = await googleSignOut();
       setStatus(s);
+      await reloadProfile();
+      await reloadLibrary();
       await refreshSocial(false);
-      setMessage("Signed out. Saved session removed from Windows Credential Manager.");
+      setMessage("Signed out. Your profile was saved for this account and cleared locally.");
     } catch (e) {
       setError(String(e instanceof Error ? e.message : e));
     } finally {
@@ -858,6 +883,241 @@ function UpdatesSettings() {
   );
 }
 
+function SourcesSettings() {
+  const { addUri } = useDownloads();
+  const [sources, setSources] = useState<DownloadSource[]>([]);
+  const [urlDraft, setUrlDraft] = useState("");
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<SourceEntry[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadSources = async () => {
+    try {
+      setSources(await sourcesList());
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  useEffect(() => {
+    void loadSources();
+  }, []);
+
+  useEffect(() => {
+    if (sources.length === 0 || query.trim().length < 2) {
+      setResults([]);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      sourcesSearch(query)
+        .then(setResults)
+        .catch(() => setResults([]));
+    }, 150);
+    return () => window.clearTimeout(t);
+  }, [query, sources]);
+
+  const onAdd = async () => {
+    const trimmed = urlDraft.trim();
+    if (!trimmed) return;
+    setBusy("add");
+    setError(null);
+    setMessage(null);
+    try {
+      const added = await sourcesAdd(trimmed);
+      setSources((prev) => [...prev, added]);
+      setUrlDraft("");
+      setMessage(`Added "${added.name}" (${added.itemCount} items).`);
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onRefresh = async (id: string) => {
+    setBusy(`ref:${id}`);
+    setError(null);
+    setMessage(null);
+    try {
+      const updated = await sourcesRefresh(id);
+      setSources((prev) => prev.map((s) => (s.id === id ? updated : s)));
+      setMessage(`Refreshed "${updated.name}" (${updated.itemCount} items).`);
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+      await loadSources();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onToggle = async (s: DownloadSource) => {
+    setError(null);
+    try {
+      setSources(await sourcesToggle(s.id, !s.enabled));
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    }
+  };
+
+  const onRemove = async (id: string) => {
+    setBusy(`rem:${id}`);
+    setError(null);
+    try {
+      setSources(await sourcesRemove(id));
+    } catch (e) {
+      setError(String(e instanceof Error ? e.message : e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const onDownload = async (entry: SourceEntry) => {
+    const uri = pickPreferredUri(entry.uris);
+    if (!uri) return;
+    setError(null);
+    const ok = await addUri(uri);
+    if (ok) {
+      setMessage(`Sent "${entry.title}" to Downloads.`);
+    }
+  };
+
+  return (
+    <>
+      <h1>Sources</h1>
+
+      <section className="glass panel" aria-labelledby="src-add-h">
+        <div className="row last stack">
+          <div>
+            <h2 id="src-add-h">Add a custom download source</h2>
+            <p className="hint">
+              Paste your own <code>https://</code> JSON feed URL (open-source games, patches, mods, or personal links).
+              Cinder includes no built-in sources.
+            </p>
+          </div>
+          <div className="key-row">
+            <input
+              className="glass field wide"
+              type="url"
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="https://example.com/feed.json"
+              value={urlDraft}
+              onChange={(e) => {
+                setUrlDraft(e.target.value);
+                if (error) setError(null);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") void onAdd();
+              }}
+            />
+            <button
+              className="glass pill primary"
+              disabled={busy !== null || !urlDraft.trim()}
+              onClick={() => void onAdd()}
+            >
+              {busy === "add" ? "Adding…" : "Add Source"}
+            </button>
+          </div>
+          <p className="hint">
+            Expected format: <code>{`{ "name": "My Feed", "downloads": [{ "title": "...", "uris": ["https://..." | "magnet:?..."], "fileSize": "1.2 GB" }] }`}</code>
+          </p>
+          {message && <p className="hint ok" role="status">{message}</p>}
+          {error && <p className="error" role="alert">{error}</p>}
+        </div>
+      </section>
+
+      <section className="glass panel" aria-labelledby="src-list-h" style={{ marginTop: 18 }}>
+        {sources.length === 0 ? (
+          <div className="row last">
+            <div>
+              <h2 id="src-list-h">Your sources</h2>
+              <p className="hint">No custom sources added yet.</p>
+            </div>
+          </div>
+        ) : (
+          sources.map((s, idx) => (
+            <div key={s.id} className={"row" + (idx === sources.length - 1 ? " last" : "")}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h2>{s.name}</h2>
+                <p className="hint" style={{ wordBreak: "break-all" }}>
+                  {s.itemCount} items · {s.url}
+                </p>
+                {s.lastError && <p className="error">{s.lastError}</p>}
+              </div>
+              <div className="key-row" style={{ flexWrap: "nowrap", flexShrink: 0 }}>
+                <button
+                  role="switch"
+                  aria-checked={s.enabled}
+                  aria-label={`Toggle ${s.name}`}
+                  className="switch"
+                  onClick={() => void onToggle(s)}
+                >
+                  <i />
+                </button>
+                <button
+                  className="glass pill"
+                  disabled={busy === `ref:${s.id}`}
+                  onClick={() => void onRefresh(s.id)}
+                >
+                  {busy === `ref:${s.id}` ? "Refreshing…" : "Refresh"}
+                </button>
+                <button
+                  className="glass pill"
+                  disabled={busy === `rem:${s.id}`}
+                  onClick={() => void onRemove(s.id)}
+                >
+                  Remove
+                </button>
+              </div>
+            </div>
+          ))
+        )}
+      </section>
+
+      {sources.length > 0 && (
+        <section className="glass panel" aria-labelledby="src-browse-h" style={{ marginTop: 18 }}>
+          <div className="row stack" style={{ borderBottom: results.length > 0 ? undefined : 0 }}>
+            <div>
+              <h2 id="src-browse-h">Browse your sources</h2>
+              <p className="hint">Search items from your enabled feeds and send them to Downloads.</p>
+            </div>
+            <input
+              className="glass field wide"
+              type="search"
+              placeholder="Search titles in your sources…"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {query.trim().length < 2 && (
+              <p className="hint">Type at least 2 characters to search your enabled sources.</p>
+            )}
+          </div>
+          {results.map((entry, i) => (
+            <div
+              key={`${entry.sourceId}-${entry.title}-${i}`}
+              className={"row" + (i === results.length - 1 ? " last" : "")}
+            >
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <h2>{entry.title}</h2>
+                <p className="hint">
+                  {entry.sourceName}
+                  {entry.fileSize ? ` · ${entry.fileSize}` : ""}
+                  {entry.uploadDate ? ` · ${entry.uploadDate}` : ""}
+                </p>
+              </div>
+              <button className="glass pill primary" onClick={() => void onDownload(entry)}>
+                Download
+              </button>
+            </div>
+          ))}
+        </section>
+      )}
+    </>
+  );
+}
+
 export default function Settings({ initialSection }: { initialSection?: Section }) {
   const safeSection = (s?: Section): Section =>
     !IS_DEV && s === "integrations" ? "appearance" : s ?? "appearance";
@@ -894,6 +1154,8 @@ export default function Settings({ initialSection }: { initialSection?: Section 
           <Appearance />
         ) : section === "integrations" && IS_DEV ? (
           <Integrations />
+        ) : section === "sources" ? (
+          <SourcesSettings />
         ) : section === "saves" ? (
           <SavesSettings />
         ) : section === "account" ? (

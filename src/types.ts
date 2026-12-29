@@ -10,7 +10,7 @@ export type Page =
   | "search"
   | "game";
 
-export type SettingsSection = "appearance" | "integrations" | "saves" | "account" | "updates";
+export type SettingsSection = "appearance" | "integrations" | "sources" | "saves" | "account" | "updates";
 
 export interface Route {
   page: Page;

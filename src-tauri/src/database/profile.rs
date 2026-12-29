@@ -93,6 +93,29 @@ pub async fn set_use_avatar_as_banner(pool: &Pool, value: bool) -> Result<LocalP
     get_profile(pool).await
 }
 
+/// Resets the local profile back to clean defaults (used when signing out or switching accounts).
+pub async fn reset_profile(pool: &Pool) -> Result<LocalProfile> {
+    get_profile(pool).await?;
+    sqlx::query(
+        "UPDATE local_profiles
+         SET username = 'player',
+             display_name = 'Player',
+             bio = '',
+             accent_color = '#0a84ff',
+             avatar_path = NULL,
+             banner_path = NULL,
+             use_avatar_as_banner = 0,
+             cloud_user_id = NULL,
+             updated_at = ?
+         WHERE id = ?",
+    )
+    .bind(now())
+    .bind(LOCAL_ID)
+    .execute(pool)
+    .await?;
+    get_profile(pool).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +152,22 @@ mod tests {
         assert!(set_image_path(&pool, "wallpaper", Some("x")).await.is_err());
         assert!(set_use_avatar_as_banner(&pool, true).await.unwrap().use_avatar_as_banner);
         assert!(!set_use_avatar_as_banner(&pool, false).await.unwrap().use_avatar_as_banner);
+    }
+
+    #[tokio::test]
+    async fn reset_profile_restores_defaults() {
+        let pool = test_pool().await;
+        save_profile(&pool, "Anurag", "Playing GTA", "#34c759").await.unwrap();
+        set_image_path(&pool, "avatar", Some("C:/x/avatar.png")).await.unwrap();
+        set_image_path(&pool, "banner", Some("C:/x/banner.png")).await.unwrap();
+        set_use_avatar_as_banner(&pool, true).await.unwrap();
+
+        let r = reset_profile(&pool).await.unwrap();
+        assert_eq!(r.display_name, "Player");
+        assert_eq!(r.bio, "");
+        assert_eq!(r.accent_color, "#0a84ff");
+        assert!(r.avatar_path.is_none());
+        assert!(r.banner_path.is_none());
+        assert!(!r.use_avatar_as_banner);
     }
 }

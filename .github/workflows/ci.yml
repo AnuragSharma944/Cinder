@@ -39,6 +39,20 @@ jobs:
           New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
           Copy-Item ludusavi-ext/ludusavi.exe src-tauri/binaries/ludusavi-x86_64-pc-windows-msvc.exe -Force
 
+      - name: Fetch verified aria2c sidecar
+        shell: pwsh
+        run: |
+          $url = "https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip"
+          $expected = "67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288"
+          Invoke-WebRequest -Uri $url -OutFile aria2.zip
+          $actual = (Get-FileHash aria2.zip -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected) { throw "aria2 SHA256 mismatch: $actual" }
+          Expand-Archive -Path aria2.zip -DestinationPath aria2-ext -Force
+          $exe = Get-ChildItem aria2-ext -Filter "aria2c.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) { throw "aria2c.exe not found in archive" }
+          New-Item -ItemType Directory -Force -Path src-tauri/binaries | Out-Null
+          Copy-Item $exe.FullName src-tauri/binaries/aria2c-x86_64-pc-windows-msvc.exe -Force
+
       - name: cargo check
         run: cargo check --manifest-path src-tauri/Cargo.toml
 

@@ -20,3 +20,14 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+---
+
+## aria2 (v1.37.0)
+
+Cinder bundles an unmodified copy of `aria2c.exe` as an external CLI sidecar
+(communicated with over loopback JSON-RPC) to power general-purpose HTTP/HTTPS,
+`.torrent`, and `magnet:` downloads.
+
+- Source & License: https://github.com/aria2/aria2 (GNU General Public License v2.0 or later)
+- Release archive SHA-256: `67d015301eef0b612191212d564c5bb0a14b5b9c4796b76454276a4d28d9b288`
+

@@ -225,10 +225,9 @@ export default function Home({
           open: () => openGame(g.id),
         }));
 
-  // Show all installed library games in Continue Playing (most recently played first).
+  // Show library games as wide Continue Playing cards (most recently played first).
   const installed = games.filter((g) => g.installed);
-  const continuing = installed.length > 0 ? installed : games;
-  const recent = [...games].sort((a, b) => b.addedAt - a.addedAt).slice(0, 10);
+  const continuing = (installed.length > 0 ? installed : games).slice(0, 12);
 
   return (
     <div className="home">
@@ -245,49 +244,23 @@ export default function Home({
           )}
         </div>
       ) : (
-        <>
-          <Rail title="Continue Playing" className="icons">
-            {continuing.map((g, idx) => {
-              const clamped = Math.min(idx, 7);
-              const dist = clamped - 3.5;
-              const style = {
-                "--ux": `${Math.round(dist * 34)}px`,
-                "--uy": `${Math.round(48 + Math.abs(dist) * 16)}px`,
-                "--ud": `${Math.round(120 + (3.5 - Math.abs(dist)) * 26 + (idx > 7 ? (idx - 7) * 28 : 0))}ms`,
-              } as CSSProperties;
-              return (
-                <button
-                  key={g.id}
-                  className="squircle"
-                  style={style}
-                  aria-label={`Open ${tidy(g.title)}`}
-                  title={tidy(g.title)}
-                  onClick={() => openGame(g.id)}
-                >
-                  <ArtBox urls={artFor(g).icon} seed={g.title} aspect={1} plainBg />
-                </button>
-              );
-            })}
-          </Rail>
-
-          <Rail title="Recently Added" className="shelf">
-            {recent.map((g, idx) => {
-              const clamped = Math.min(idx, 4);
-              const dist = clamped - 1.5;
-              const style = {
-                "--ux": `${Math.round(dist * 46)}px`,
-                "--uy": `${Math.round(86 + Math.abs(dist) * 18)}px`,
-                "--ud": `${Math.round(180 + Math.abs(dist) * 42 + (idx > 4 ? (idx - 4) * 32 : 0))}ms`,
-              } as CSSProperties;
-              return (
-                <button key={g.id} className="shelf-card" style={style} onClick={() => openGame(g.id)}>
-                  <ArtBox urls={artFor(g).wide} seed={g.title} aspect={300 / 170} />
-                  <span className="glass pill tag">{tidy(g.title)}</span>
-                </button>
-              );
-            })}
-          </Rail>
-        </>
+        <Rail title="Continue Playing" className="shelf">
+          {continuing.map((g, idx) => {
+            const clamped = Math.min(idx, 4);
+            const dist = clamped - 1.5;
+            const style = {
+              "--ux": `${Math.round(dist * 46)}px`,
+              "--uy": `${Math.round(86 + Math.abs(dist) * 18)}px`,
+              "--ud": `${Math.round(180 + Math.abs(dist) * 42 + (idx > 4 ? (idx - 4) * 32 : 0))}ms`,
+            } as CSSProperties;
+            return (
+              <button key={g.id} className="shelf-card" style={style} onClick={() => openGame(g.id)}>
+                <ArtBox urls={artFor(g).wide} seed={g.title} aspect={300 / 170} />
+                <span className="glass pill tag">{tidy(g.title)}</span>
+              </button>
+            );
+          })}
+        </Rail>
       )}
     </div>
   );

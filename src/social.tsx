@@ -46,6 +46,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [usernameModalOpen, setUsernameModalOpen] = useState(false);
   const syncedRef = useRef("");
+  const uidRef = useRef<string | null>(null);
 
   const refresh = useCallback(async (promptIfUnlocked = false) => {
     setLoading(true);
@@ -54,10 +55,17 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       const gs = await googleStatus();
       setSignedIn(gs.signedIn);
       if (!gs.signedIn) {
+        uidRef.current = null;
+        syncedRef.current = "";
+        setUsernameModalOpen(false);
         setOverview(null);
         return;
       }
       const ov = await socialOverview();
+      if (uidRef.current !== ov.me.uid) {
+        uidRef.current = ov.me.uid;
+        syncedRef.current = "";
+      }
       setOverview(ov);
       if (promptIfUnlocked && !ov.me.usernameLocked) {
         try {
@@ -111,7 +119,7 @@ export function SocialProvider({ children }: { children: ReactNode }) {
       }
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [signedIn, games, profile.bio, profile.accentColor, avatarUrl, bannerUrl]
+    [signedIn, games, profile.displayName, profile.bio, profile.accentColor, avatarUrl, bannerUrl]
   );
 
   // Initial check on app start.
@@ -119,19 +127,19 @@ export function SocialProvider({ children }: { children: ReactNode }) {
     void refresh(false);
   }, [refresh]);
 
-  // Quietly push updated showcase when profile/library changes (once signed in).
+  // Quietly push updated showcase when profile/library changes (once signed in & loaded).
   useEffect(() => {
-    if (!signedIn || games.length === 0) return;
+    if (!signedIn || !overview || overview.me.uid !== uidRef.current) return;
     const total = games.reduce((s, g) => s + g.playtimeSecs, 0);
-    const favCount = games.filter((g) => g.favorite).length;
-    const sig = `${profile.displayName}|${profile.bio}|${profile.accentColor}|${games.length}|${total}|${favCount}|${avatarUrl ? 1 : 0}|${bannerUrl ? 1 : 0}`;
+    const favIds = games.filter((g) => g.favorite).map((g) => g.id).sort().join(",");
+    const sig = `${overview.me.uid}|${profile.displayName}|${profile.bio}|${profile.accentColor}|${games.length}|${total}|${favIds}|${avatarUrl ? 1 : 0}|${bannerUrl ? 1 : 0}`;
     if (syncedRef.current === sig) return;
     const t = window.setTimeout(() => {
       syncedRef.current = sig;
       void syncNow(null);
     }, 1500);
     return () => window.clearTimeout(t);
-  }, [signedIn, games, profile, avatarUrl, bannerUrl, syncNow]);
+  }, [signedIn, overview, games, profile, avatarUrl, bannerUrl, syncNow]);
 
   const pendingCount = overview?.incoming.length ?? 0;
 

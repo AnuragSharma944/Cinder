@@ -3,7 +3,7 @@ import Poster from "../components/Poster";
 import Rail from "../components/Rail";
 import { useLibrary } from "../library";
 import { coverUrls } from "../lib/art";
-import { SOURCE_LABEL, tidy } from "../lib/format";
+import { tidy } from "../lib/format";
 import { igdbCreds, igdbLists, igdbSearch, type IgdbLists } from "../lib/igdb";
 import { rawgCred, rawgLists, rawgSearch } from "../lib/rawg";
 import { steamFeatured, steamSearch, type Featured } from "../lib/steam";
@@ -135,8 +135,7 @@ export default function SearchPage({
   const ownedByTitle = new Map(
     games.filter((g) => g.source !== "demo").map((g) => [norm(g.title), g])
   );
-  const chipFor = (g?: (typeof games)[number]) =>
-    g ? (g.source === "local" ? "Local" : SOURCE_LABEL[g.source] ?? g.source) : undefined;
+  const chipFor = (_g?: (typeof games)[number]) => undefined;
 
   const toItem = (id: number, name: string, cover?: string | null, mode: "igdb" | "steam" = "igdb"): StoreItem => {
     const owned = ownedByTitle.get(norm(name));

@@ -3,7 +3,7 @@ import Poster from "../components/Poster";
 import Rail from "../components/Rail";
 import { useLibrary } from "../library";
 import { coverUrls } from "../lib/art";
-import { SOURCE_LABEL, tidy } from "../lib/format";
+import { tidy } from "../lib/format";
 import { igdbCreds, igdbLists, igdbSearch, type IgdbLists } from "../lib/igdb";
 import { rawgCred, rawgLists, rawgSearch } from "../lib/rawg";
 import { sgdbCover } from "../lib/sgdb";
@@ -238,8 +238,7 @@ export default function Catalogue({
     void titleCovers;
   }, [multi, multiCards, sgdbKey, artTick, libraryByTitle, resolvedSteam, titleCovers]);
 
-  const chipFor = (g?: (typeof games)[number]) =>
-    g ? (g.source === "local" ? "Local" : SOURCE_LABEL[g.source] ?? g.source) : undefined;
+  const chipFor = (_g?: (typeof games)[number]) => undefined;
 
   const steamItem = (c: Capsule): Item => {
     const owned = libraryBySteamId.get(c.id) ?? libraryByTitle.get(normTitle(c.name));

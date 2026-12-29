@@ -1,4 +1,5 @@
 mod database;
+mod downloads;
 mod gdrive;
 mod google_auth;
 mod identification;
@@ -9,6 +10,7 @@ mod rawg;
 mod scan;
 mod sgdb;
 mod social;
+mod sources;
 mod steam;
 mod updater;
 
@@ -185,6 +187,17 @@ async fn launch_game(state: State<'_, Db>, id: String) -> Result<(), String> {
             "com.epicgames.launcher://apps/{}?action=launch&silent=true",
             game.source_id
         ))?,
+        "riot" => {
+            let Some(rc) = scan::riot_client_exe() else {
+                return Err("Could not find Riot Client Services on this PC.".into());
+            };
+            Command::new(rc)
+                .arg(format!("--launch-product={}", game.source_id))
+                .arg("--launch-patchline=live")
+                .spawn()
+                .map_err(err)?;
+        }
+        "ubisoft" => open_uri(&format!("uplay://launch/{}/0", game.source_id))?,
         _ => {
             // Started directly, so we can time the session until the game exits.
             if game.exe.is_empty() {
@@ -1285,6 +1298,9 @@ async fn google_save_client(
 #[tauri::command]
 async fn google_sign_in(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
     let st = google_auth::sign_in(&state.pool, |url| open_uri(url)).await?;
+    if let Some(email) = st.email.as_deref() {
+        google_auth::switch_local_account(&state.pool, &state.data_dir, email).await;
+    }
     let _ = google_auth::sync_profile_defaults(&state.pool, &state.data_dir).await;
     Ok(st)
 }
@@ -1297,7 +1313,7 @@ async fn google_sync_profile(state: State<'_, Db>) -> Result<database::LocalProf
 #[tauri::command]
 async fn google_sign_out(state: State<'_, Db>) -> Result<google_auth::GoogleStatus, String> {
     social::clear_session();
-    google_auth::sign_out(&state.pool).await
+    google_auth::sign_out(&state.pool, &state.data_dir).await
 }
 
 #[tauri::command]
@@ -1461,6 +1477,165 @@ async fn social_friend_profile(
 }
 
 #[tauri::command]
+async fn downloads_status(state: State<'_, Db>) -> Result<downloads::DownloadsStatus, String> {
+    Ok(downloads::status(&state.pool).await)
+}
+
+#[tauri::command]
+async fn downloads_list(state: State<'_, Db>) -> Result<Vec<downloads::DownloadItem>, String> {
+    downloads::list(&state.pool, &state.data_dir).await
+}
+
+#[tauri::command]
+async fn downloads_add_uri(state: State<'_, Db>, uri: String) -> Result<String, String> {
+    downloads::add_uri(&state.pool, &state.data_dir, &uri).await
+}
+
+#[tauri::command]
+async fn downloads_pick_torrent(state: State<'_, Db>) -> Result<Option<String>, String> {
+    let picked = rfd::FileDialog::new()
+        .set_title("Choose a .torrent file")
+        .add_filter("BitTorrent files", &["torrent"])
+        .pick_file();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let gid = downloads::add_torrent_file(&state.pool, &state.data_dir, &path).await?;
+    Ok(Some(gid))
+}
+
+#[tauri::command]
+async fn downloads_pause(gid: String) -> Result<(), String> {
+    downloads::pause(&gid).await
+}
+
+#[tauri::command]
+async fn downloads_resume(gid: String) -> Result<(), String> {
+    downloads::resume(&gid).await
+}
+
+#[tauri::command]
+async fn downloads_remove(gid: String) -> Result<(), String> {
+    downloads::remove(&gid).await
+}
+
+#[tauri::command]
+async fn downloads_clear_completed() -> Result<(), String> {
+    downloads::clear_completed().await
+}
+
+#[tauri::command]
+async fn downloads_pick_dir(state: State<'_, Db>) -> Result<Option<String>, String> {
+    let cur = downloads::current_downloads_dir(&state.pool).await;
+    let picked = rfd::FileDialog::new()
+        .set_title("Choose downloads folder")
+        .set_directory(cur)
+        .pick_folder();
+    let Some(path) = picked else {
+        return Ok(None);
+    };
+    let saved = downloads::set_downloads_dir(&state.pool, &path.to_string_lossy()).await?;
+    Ok(Some(saved))
+}
+
+#[tauri::command]
+async fn downloads_set_seed(state: State<'_, Db>, enabled: bool) -> Result<bool, String> {
+    downloads::set_seed_after_done(&state.pool, enabled).await
+}
+
+#[tauri::command]
+fn downloads_open_path(path: String, select: bool) -> Result<(), String> {
+    let normalized = path.replace('/', "\\");
+    let mut p = std::path::PathBuf::from(&normalized);
+    // If the file itself doesn't exist yet (e.g. just queued), walk up to the nearest existing folder.
+    while !p.exists() {
+        let Some(parent) = p.parent() else {
+            return Err("Folder or file does not exist yet.".into());
+        };
+        if parent == p {
+            return Err("Folder or file does not exist yet.".into());
+        }
+        p = parent.to_path_buf();
+    }
+    let clean = std::fs::canonicalize(&p)
+        .unwrap_or_else(|_| p.clone())
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_string();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        if select && p.is_file() {
+            Command::new("explorer.exe")
+                .raw_arg(format!("/select,\"{clean}\""))
+                .spawn()
+                .map_err(err)?;
+        } else {
+            let dir = if p.is_file() {
+                p.parent()
+                    .and_then(|d| std::fs::canonicalize(d).ok())
+                    .map(|d| d.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+                    .unwrap_or(clean)
+            } else {
+                clean
+            };
+            Command::new("explorer.exe")
+                .raw_arg(format!("\"{dir}\""))
+                .spawn()
+                .map_err(err)?;
+        }
+        return Ok(());
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = select;
+        let dir = if p.is_file() { p.parent().unwrap_or(&p) } else { &p };
+        open_uri(&dir.to_string_lossy())
+    }
+}
+
+#[tauri::command]
+async fn sources_list(state: State<'_, Db>) -> Result<Vec<sources::DownloadSource>, String> {
+    Ok(sources::list(&state.pool).await)
+}
+
+#[tauri::command]
+async fn sources_add(state: State<'_, Db>, url: String) -> Result<sources::DownloadSource, String> {
+    sources::add(&state.pool, &state.data_dir, &url).await
+}
+
+#[tauri::command]
+async fn sources_refresh(state: State<'_, Db>, id: String) -> Result<sources::DownloadSource, String> {
+    sources::refresh(&state.pool, &state.data_dir, &id).await
+}
+
+#[tauri::command]
+async fn sources_toggle(
+    state: State<'_, Db>,
+    id: String,
+    enabled: bool,
+) -> Result<Vec<sources::DownloadSource>, String> {
+    sources::toggle(&state.pool, &id, enabled).await
+}
+
+#[tauri::command]
+async fn sources_remove(
+    state: State<'_, Db>,
+    id: String,
+) -> Result<Vec<sources::DownloadSource>, String> {
+    sources::remove(&state.pool, &state.data_dir, &id).await
+}
+
+#[tauri::command]
+async fn sources_search(
+    state: State<'_, Db>,
+    query: String,
+) -> Result<Vec<sources::SourceEntry>, String> {
+    Ok(sources::search(&state.pool, &state.data_dir, &query).await)
+}
+
+#[tauri::command]
 fn update_status(app: tauri::AppHandle) -> updater::UpdateStatus {
     updater::status(&app)
 }
@@ -1574,12 +1749,34 @@ pub fn run() {
             social_remove_friend,
             social_overview,
             social_friend_profile,
+            downloads_status,
+            downloads_list,
+            downloads_add_uri,
+            downloads_pick_torrent,
+            downloads_pause,
+            downloads_resume,
+            downloads_remove,
+            downloads_clear_completed,
+            downloads_pick_dir,
+            downloads_set_seed,
+            downloads_open_path,
+            sources_list,
+            sources_add,
+            sources_refresh,
+            sources_toggle,
+            sources_remove,
+            sources_search,
             update_status,
             update_check,
             update_install
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Cinder");
+        .build(tauri::generate_context!())
+        .expect("error while building Cinder")
+        .run(|_app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                downloads::shutdown();
+            }
+        });
 }
 
 #[cfg(test)]

@@ -107,6 +107,34 @@ pub async fn toggle_favorite(pool: &Pool, id: &str) -> Result<bool> {
     Ok(fav != 0)
 }
 
+pub async fn favorite_ids(pool: &Pool) -> Result<Vec<String>> {
+    Ok(sqlx::query_scalar::<_, String>("SELECT id FROM local_games WHERE favorite = 1 ORDER BY id")
+        .fetch_all(pool)
+        .await?)
+}
+
+pub async fn clear_favorites(pool: &Pool) -> Result<()> {
+    sqlx::query("UPDATE local_games SET favorite = 0 WHERE favorite != 0")
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn replace_favorites(pool: &Pool, ids: &[String]) -> Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE local_games SET favorite = 0 WHERE favorite != 0")
+        .execute(&mut *tx)
+        .await?;
+    for id in ids {
+        sqlx::query("UPDATE local_games SET favorite = 1 WHERE id = ?")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Adds (or updates) a game the user picked by hand.
 pub async fn add_local(pool: &Pool, id: &str, title: &str, exe: &str, dir: &str) -> Result<()> {
     sqlx::query(
@@ -249,5 +277,22 @@ mod tests {
         add_local(&pool, "local:abc", "Mine", "C:/g/mine.exe", "C:/g").await.unwrap();
         upsert_found(&pool, &[]).await.unwrap();
         assert!(get_game(&pool, "local:abc").await.unwrap().installed);
+    }
+
+    #[tokio::test]
+    async fn favorite_snapshot_and_reset_roundtrip() {
+        let pool = test_pool().await;
+        upsert_found(&pool, &[found("steam", "1", "A"), found("steam", "2", "B")])
+            .await
+            .unwrap();
+        toggle_favorite(&pool, "steam:1").await.unwrap();
+        let snap = favorite_ids(&pool).await.unwrap();
+        assert_eq!(snap, vec!["steam:1".to_string()]);
+
+        clear_favorites(&pool).await.unwrap();
+        assert!(favorite_ids(&pool).await.unwrap().is_empty());
+
+        replace_favorites(&pool, &snap).await.unwrap();
+        assert_eq!(favorite_ids(&pool).await.unwrap(), vec!["steam:1".to_string()]);
     }
 }

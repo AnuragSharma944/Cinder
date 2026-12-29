@@ -489,16 +489,29 @@ pub async fn init_me(pool: &Pool, data_dir: &Path) -> Result<SocialUser, String>
     let avatar = current_avatar_card(pool, data_dir).await;
 
     if let Some(existing) = fs_get(&token, &format!("users/{uid}")).await? {
-        // Keep display name, avatar, and accent synced without touching username/lock.
+        let local_is_default = prof.display_name.trim().is_empty() || prof.display_name == "Player";
+        let cloud_name = get_str(&existing, "displayName");
+        let use_cloud_name = local_is_default && !cloud_name.trim().is_empty() && cloud_name != "Player";
+        let final_name = if use_cloud_name { cloud_name } else { prof.display_name.clone() };
+        let final_avatar = avatar.clone().or_else(|| get_opt_str(&existing, "avatar"));
+        let final_accent = if use_cloud_name {
+            let c = get_str(&existing, "accentColor");
+            if c.is_empty() { prof.accent_color.clone() } else { c }
+        } else {
+            prof.accent_color.clone()
+        };
+
+        // Keep display name, avatar, and accent synced without touching username/lock
+        // or clobbering an existing cloud name with a fresh "Player" default.
         let write = json!({
             "update": {
                 "name": doc_name(&format!("users/{uid}")),
                 "fields": {
                     "username": fs_str(&get_str(&existing, "username")),
                     "usernameLocked": fs_bool(get_bool(&existing, "usernameLocked")),
-                    "displayName": fs_str(&prof.display_name),
-                    "avatar": fs_opt_str(avatar.as_deref()),
-                    "accentColor": fs_str(&prof.accent_color),
+                    "displayName": fs_str(&final_name),
+                    "avatar": fs_opt_str(final_avatar.as_deref()),
+                    "accentColor": fs_str(&final_accent),
                     "updatedAt": fs_int(database::now()),
                 }
             }

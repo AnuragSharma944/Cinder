@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLibrary } from "../library";
 import { useSocial } from "../social";
+import { useDownloads } from "../downloads";
 import { useSettings } from "../settings";
+import { pickPreferredUri, sourcesList, sourcesSearch, type SourceEntry } from "../lib/sources";
 import ArtImg from "../components/ArtImg";
 import ConfirmDialog from "../components/ConfirmDialog";
 import LogoImg from "../components/LogoImg";
@@ -36,6 +39,8 @@ export default function GamePage({
   rawgId: routeRawgId,
   onBack,
   onOpenSettings,
+  onOpenSources,
+  onOpenDownloads,
 }: {
   gameId?: string;
   appId?: number;
@@ -43,6 +48,8 @@ export default function GamePage({
   rawgId?: number;
   onBack: () => void;
   onOpenSettings: () => void;
+  onOpenSources: () => void;
+  onOpenDownloads: () => void;
 }) {
   const { settings } = useSettings();
   const keys = igdbCreds(settings);
@@ -50,6 +57,7 @@ export default function GamePage({
   const sgdbKey = settings.sgdbKey.trim();
   const { games, launch, toggleFavorite, removeGame, addToLibrary, steamIdFor, igdbIdFor, artFor, artTick, error } = useLibrary();
   const { syncNow } = useSocial();
+  const { addUri } = useDownloads();
   const routeKey = routeIgdbId
     ? `igdb:${routeIgdbId}`
     : routeRawgId
@@ -75,7 +83,55 @@ export default function GamePage({
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState(false);
   const [aboutExpanded, setAboutExpanded] = useState(false);
+  const [hasSources, setHasSources] = useState(false);
+  const [availMatches, setAvailMatches] = useState<SourceEntry[]>([]);
+  const [checkingSources, setCheckingSources] = useState(false);
+  const [dlOpen, setDlOpen] = useState(false);
+  const [dlQuery, setDlQuery] = useState("");
+  const [dlMatches, setDlMatches] = useState<SourceEntry[]>([]);
+  const [dlSourceFilter, setDlSourceFilter] = useState<string>("all");
+  const [dlLoading, setDlLoading] = useState(false);
+  const [dlError, setDlError] = useState<string | null>(null);
+  const [startingDl, setStartingDl] = useState(false);
   const rawgLookupTitle = game?.title ?? igdb?.name ?? details?.name ?? "";
+
+  useEffect(() => {
+    let off = false;
+    sourcesList()
+      .then((list) => {
+        if (!off) setHasSources(list.some((s) => s.enabled));
+      })
+      .catch(() => {});
+    return () => {
+      off = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!dlOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setDlOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dlOpen]);
+
+  useEffect(() => {
+    if (!dlOpen) return;
+    let off = false;
+    setDlLoading(true);
+    setDlError(null);
+    const t = window.setTimeout(() => {
+      sourcesSearch(dlQuery)
+        .then((rows) => !off && setDlMatches(rows))
+        .catch((e) => !off && setDlError(String(e instanceof Error ? e.message : e)))
+        .finally(() => !off && setDlLoading(false));
+    }, 120);
+    return () => {
+      off = true;
+      window.clearTimeout(t);
+    };
+  }, [dlOpen, dlQuery]);
 
   // Screenshots come from RAWG (personal key or built-in proxy); IGDB stays primary for all other data.
   useEffect(() => {
@@ -255,6 +311,59 @@ export default function GamePage({
 
   const canRemove = !!game && (!game.installed || game.source === "local");
   const canAdd = !game && !!(routeIgdbId || routeRawgId || appId);
+
+  useEffect(() => {
+    if (!game || game.installed || !hasSources || !title || title === "Game") {
+      setAvailMatches([]);
+      setCheckingSources(false);
+      return;
+    }
+    let off = false;
+    setCheckingSources(true);
+    sourcesSearch(title)
+      .then((rows) => {
+        if (!off) setAvailMatches(rows);
+      })
+      .catch(() => {
+        if (!off) setAvailMatches([]);
+      })
+      .finally(() => {
+        if (!off) setCheckingSources(false);
+      });
+    return () => {
+      off = true;
+    };
+  }, [game, hasSources, title]);
+
+  const dlDisabled = !hasSources || checkingSources || availMatches.length === 0 || startingDl;
+  const dlTooltip = !hasSources
+    ? "No available download sources — add one in Settings → Sources"
+    : checkingSources
+    ? "Checking your sources…"
+    : availMatches.length === 0
+    ? "No available download sources"
+    : availMatches.length === 1
+    ? `Download from ${availMatches[0].sourceName}`
+    : `${availMatches.length} download options available`;
+
+  const handleDownloadClick = async () => {
+    if (dlDisabled) return;
+    if (availMatches.length === 1) {
+      const uri = pickPreferredUri(availMatches[0].uris);
+      if (!uri) return;
+      setStartingDl(true);
+      try {
+        const ok = await addUri(uri);
+        if (ok) onOpenDownloads();
+      } finally {
+        setStartingDl(false);
+      }
+      return;
+    }
+    setDlQuery(title);
+    setDlSourceFilter("all");
+    setDlOpen(true);
+  };
   const handleAdd = async () => {
     if (adding) return;
     setAdding(true);
@@ -303,6 +412,17 @@ export default function GamePage({
               {adding ? "Adding..." : "Add to Library"}
             </button>
           )}
+          {game && !game.installed && (
+            <span title={dlTooltip} style={{ display: "inline-flex" }}>
+              <button
+                className="glass pill play"
+                disabled={dlDisabled}
+                onClick={() => void handleDownloadClick()}
+              >
+                {startingDl ? "Starting..." : "Download"}
+              </button>
+            </span>
+          )}
           {game && (
             <button
               className="glass round"
@@ -323,6 +443,20 @@ export default function GamePage({
         </div>
 
         {error && <p className="error" role="alert">{error}</p>}
+        {game && !game.installed && !checkingSources && (!hasSources || availMatches.length === 0) && (
+          <p className="hint">
+            No available download sources
+            {!hasSources && (
+              <>
+                {" — "}
+                <button type="button" className="more-btn" onClick={onOpenSources}>
+                  Settings → Sources
+                </button>
+              </>
+            )}
+            .
+          </p>
+        )}
         {detailsError && !igdb && (
           <p className="hint">Store details are not available right now: {detailsError}</p>
         )}
@@ -405,6 +539,110 @@ export default function GamePage({
           )}
         </div>
       )}
+
+      {dlOpen &&
+        createPortal(
+          <div
+            className="dialog-backdrop top"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Download ${title}`}
+            onClick={() => setDlOpen(false)}
+          >
+            <div className="glass dialog dl-picker-dialog" onClick={(e) => e.stopPropagation()} style={{ width: "min(560px, 92vw)" }}>
+              <div className="dl-picker-head">
+                <h2>{title}</h2>
+                <p className="hint">Choose a download source</p>
+              </div>
+              {(() => {
+                const counts = new Map<string, number>();
+                for (const m of dlMatches) {
+                  counts.set(m.sourceName, (counts.get(m.sourceName) ?? 0) + 1);
+                }
+                if (counts.size < 2) return null;
+                return (
+                  <div className="src-filter-row" role="tablist" aria-label="Filter by source">
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={dlSourceFilter === "all"}
+                      className={"src-filter-pill" + (dlSourceFilter === "all" ? " on" : "")}
+                      onClick={() => setDlSourceFilter("all")}
+                    >
+                      All ({dlMatches.length})
+                    </button>
+                    {[...counts.entries()].map(([name, count]) => (
+                      <button
+                        key={name}
+                        type="button"
+                        role="tab"
+                        aria-selected={dlSourceFilter === name}
+                        className={"src-filter-pill" + (dlSourceFilter === name ? " on" : "")}
+                        onClick={() => setDlSourceFilter(name)}
+                      >
+                        {name} ({count})
+                      </button>
+                    ))}
+                  </div>
+                );
+              })()}
+              {dlError && <p className="error">{dlError}</p>}
+              <div className="src-picker-list">
+                {dlLoading ? (
+                  <p className="hint">Searching your sources…</p>
+                ) : dlMatches.length === 0 ? (
+                  <p className="hint">
+                    No matches found for &ldquo;{dlQuery}&rdquo; in your added sources. Try shortening the query or{" "}
+                    <button
+                      type="button"
+                      className="more-btn"
+                      onClick={() => {
+                        setDlOpen(false);
+                        onOpenSources();
+                      }}
+                    >
+                      manage sources
+                    </button>
+                    .
+                  </p>
+                ) : (
+                  dlMatches
+                    .filter((m) => dlSourceFilter === "all" || m.sourceName === dlSourceFilter)
+                    .map((m, i) => (
+                      <div key={`${m.sourceId}-${m.title}-${i}`} className="src-picker-row">
+                        <div className="src-picker-copy">
+                          <strong title={m.title}>{m.title}</strong>
+                          <span className="src-picker-meta">
+                            <em className="src-picker-badge">{m.sourceName}</em>
+                            {m.fileSize ? ` · ${m.fileSize}` : ""}
+                            {m.uploadDate ? ` · ${m.uploadDate}` : ""}
+                          </span>
+                        </div>
+                        <button
+                          className="glass pill primary dl-btn"
+                          onClick={async () => {
+                            const uri = pickPreferredUri(m.uris);
+                            if (!uri) return;
+                            const ok = await addUri(uri);
+                            if (ok) {
+                              setDlOpen(false);
+                              onOpenDownloads();
+                            }
+                          }}
+                        >
+                          Download
+                        </button>
+                      </div>
+                    ))
+                )}
+              </div>
+              <div className="dialog-actions">
+                <button className="glass pill" onClick={() => setDlOpen(false)}>Close</button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {removing && game && (
         <ConfirmDialog
