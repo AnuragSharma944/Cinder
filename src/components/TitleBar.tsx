@@ -10,6 +10,7 @@ import { ChevronLeft, ChevronRight, FriendsIcon } from "./Icons";
 import Avatar from "./Avatar";
 import NavBar from "./NavBar";
 import NotificationsMenu from "./NotificationsMenu";
+import FriendsDrawer from "./FriendsDrawer";
 
 interface Props {
   route: Route;
@@ -27,7 +28,7 @@ interface Props {
 }
 
 export default function TitleBar(p: Props) {
-  const { setDrawerOpen, pendingCount } = useSocial();
+  const { drawerOpen, setDrawerOpen, pendingCount } = useSocial();
   const { unreadCount, open: notifOpen, setOpen: setNotifOpen, markAllRead } = useNotifications();
   return (
     <header className="titlebar" data-tauri-drag-region>
@@ -55,16 +56,18 @@ export default function TitleBar(p: Props) {
       <button className="glass round hist hist-fwd" aria-label="Forward" disabled={!p.canForward} onClick={p.forward}>
         <ChevronRight />
       </button>
+      <span className="titlebar-brand" aria-hidden="true">Cinder</span>
 
       <NavBar route={p.route} go={p.go} searchQuery={p.searchQuery} onSearchQuery={p.onSearchQuery} openGame={p.openGame} openApp={p.openApp} openIgdb={p.openIgdb} openRawg={p.openRawg} />
 
       <div className="right">
         <button
-          className="glass round notif-btn"
+          className={"glass round notif-btn" + (notifOpen ? " open" : "")}
           aria-label="Notifications"
           title="Notifications"
           onClick={() => {
             const next = !notifOpen;
+            if (next) setDrawerOpen(false);
             setNotifOpen(next);
             if (next && unreadCount > 0) markAllRead();
           }}
@@ -76,10 +79,14 @@ export default function TitleBar(p: Props) {
           {unreadCount > 0 && <i className="dot" />}
         </button>
         <button
-          className="glass round friends"
+          className={"glass round friends" + (drawerOpen ? " open" : "")}
           aria-label="Friends"
           title="Friends"
-          onClick={() => setDrawerOpen(true)}
+          onClick={() => {
+            const next = !drawerOpen;
+            if (next) setNotifOpen(false);
+            setDrawerOpen(next);
+          }}
         >
           <FriendsIcon />
           {pendingCount > 0 && <i className="dot" />}
@@ -88,6 +95,13 @@ export default function TitleBar(p: Props) {
           <Avatar size={30} />
         </button>
         <NotificationsMenu go={p.go} />
+        <FriendsDrawer
+          open={drawerOpen}
+          onClose={() => setDrawerOpen(false)}
+          onOpenFriend={(uid) => p.go({ page: "friend", friendUid: uid })}
+          onOpenFull={() => p.go({ page: "friends" })}
+          onGoAccount={() => p.go({ page: "settings", section: "account" })}
+        />
       </div>
     </header>
   );

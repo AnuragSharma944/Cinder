@@ -9,7 +9,6 @@ import { DownloadsProvider } from "./downloads";
 import TitleBar from "./components/TitleBar";
 import UpdateToast from "./components/UpdateToast";
 import StartupSplash from "./components/StartupSplash";
-import FriendsDrawer from "./components/FriendsDrawer";
 import UsernameDialog from "./components/UsernameDialog";
 import Home from "./pages/Home";
 import Catalogue from "./pages/Catalogue";
@@ -24,23 +23,11 @@ import Downloads from "./pages/Downloads";
 import Stub from "./pages/Stub";
 import type { Page, Route } from "./types";
 
-function SocialOverlays({ go }: { go: (r: Route) => void }) {
-  const { drawerOpen, setDrawerOpen, usernameModalOpen, setUsernameModalOpen } = useSocial();
-  return (
-    <>
-      {drawerOpen && (
-        <FriendsDrawer
-          onClose={() => setDrawerOpen(false)}
-          onOpenFriend={(uid) => go({ page: "friend", friendUid: uid })}
-          onOpenFull={() => go({ page: "friends" })}
-          onGoAccount={() => go({ page: "settings", section: "account" })}
-        />
-      )}
-      {usernameModalOpen && (
-        <UsernameDialog onClose={() => setUsernameModalOpen(false)} />
-      )}
-    </>
-  );
+function SocialOverlays() {
+  const { usernameModalOpen, setUsernameModalOpen } = useSocial();
+  return usernameModalOpen ? (
+    <UsernameDialog onClose={() => setUsernameModalOpen(false)} />
+  ) : null;
 }
 
 export default function App() {
@@ -164,7 +151,7 @@ export default function App() {
         >
           {page}
         </main>
-        <SocialOverlays go={go} />
+        <SocialOverlays />
         <StartupSplash />
       </UpdateProvider>
       </DownloadsProvider>

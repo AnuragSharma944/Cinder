@@ -28,6 +28,7 @@ import { useProfile } from "../profile";
 import { useSocial } from "../social";
 import { useSettings, type GlassMode } from "../settings";
 import { useUpdates } from "../updates";
+import LiquidSwitch from "../components/LiquidSwitch";
 import type { SettingsSection } from "../types";
 
 type Section = SettingsSection;
@@ -168,15 +169,11 @@ function Appearance() {
             <span className="label" id="rm">Reduce motion</span>
             <p className="hint">Turns off animations, including the nav lens</p>
           </div>
-          <button
-            role="switch"
-            aria-checked={settings.reduceMotion}
-            aria-labelledby="rm"
-            className="switch"
-            onClick={() => update({ reduceMotion: !settings.reduceMotion })}
-          >
-            <i />
-          </button>
+          <LiquidSwitch
+            checked={settings.reduceMotion}
+            ariaLabelledBy="rm"
+            onChange={() => update({ reduceMotion: !settings.reduceMotion })}
+          />
         </div>
       </section>
 
@@ -841,15 +838,11 @@ function UpdatesSettings() {
             <span className="label" id="auto-upd">Automatic updates</span>
             <p className="hint">Check quietly on startup and show a glass notification banner</p>
           </div>
-          <button
-            role="switch"
-            aria-checked={settings.autoCheckUpdates}
-            aria-labelledby="auto-upd"
-            className="switch"
-            onClick={() => update({ autoCheckUpdates: !settings.autoCheckUpdates })}
-          >
-            <i />
-          </button>
+          <LiquidSwitch
+            checked={settings.autoCheckUpdates}
+            ariaLabelledBy="auto-upd"
+            onChange={() => update({ autoCheckUpdates: !settings.autoCheckUpdates })}
+          />
         </div>
 
         <div className="row">
@@ -1047,15 +1040,11 @@ function SourcesSettings() {
                 {s.lastError && <p className="error">{s.lastError}</p>}
               </div>
               <div className="key-row" style={{ flexWrap: "nowrap", flexShrink: 0 }}>
-                <button
-                  role="switch"
-                  aria-checked={s.enabled}
-                  aria-label={`Toggle ${s.name}`}
-                  className="switch"
-                  onClick={() => void onToggle(s)}
-                >
-                  <i />
-                </button>
+                <LiquidSwitch
+                  checked={s.enabled}
+                  ariaLabel={`Toggle ${s.name}`}
+                  onChange={() => void onToggle(s)}
+                />
                 <button
                   className="glass pill"
                   disabled={busy === `ref:${s.id}`}

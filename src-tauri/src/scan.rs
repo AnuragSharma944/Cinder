@@ -16,7 +16,12 @@ pub struct Found {
     pub playtime_secs: i64, // lifetime playtime seconds, 0 if unknown
 }
 
+#[allow(dead_code)]
 pub fn scan_all() -> Vec<Found> {
+    scan_all_with_dirs(&[])
+}
+
+pub fn scan_all_with_dirs(extra_dirs: &[PathBuf]) -> Vec<Found> {
     let mut out = Vec::new();
     out.extend(scan_steam());
     out.extend(scan_epic());
@@ -26,6 +31,153 @@ pub fn scan_all() -> Vec<Found> {
     // Deduplicate by (source, source_id) in case a launcher writes both manifest + registry/dat.
     let mut seen = std::collections::HashSet::new();
     out.retain(|f| seen.insert((f.source, f.source_id.clone())));
+
+    // Track normalized install folders already claimed by a launcher so standalone scan never duplicates them.
+    let mut claimed_dirs: std::collections::HashSet<String> = out
+        .iter()
+        .filter(|f| !f.install_dir.trim().is_empty())
+        .map(|f| norm_dir_key(&f.install_dir))
+        .collect();
+
+    for dir in extra_dirs {
+        for f in scan_standalone_folder(dir, &claimed_dirs) {
+            claimed_dirs.insert(norm_dir_key(&f.install_dir));
+            out.push(f);
+        }
+    }
+    out
+}
+
+fn norm_dir_key(p: &str) -> String {
+    p.replace('/', "\\")
+        .trim_end_matches('\\')
+        .to_ascii_lowercase()
+}
+
+fn is_helper_exe(name_lower: &str) -> bool {
+    name_lower.starts_with("unins")
+        || name_lower.starts_with("setup")
+        || name_lower.starts_with("install")
+        || name_lower.starts_with("vcredist")
+        || name_lower.starts_with("dxsetup")
+        || name_lower.starts_with("dxwebsetup")
+        || name_lower.starts_with("dotnet")
+        || name_lower.starts_with("oalinst")
+        || name_lower.starts_with("quicksfv")
+        || name_lower.starts_with("elevate")
+        || name_lower.starts_with("cleaner")
+        || name_lower.contains("crashhandler")
+        || name_lower.contains("crashreport")
+        || name_lower.contains("redist")
+        || name_lower.contains("beservice")
+        || name_lower.ends_with("_be.exe")
+        || name_lower.starts_with("ueprereq")
+        || name_lower.starts_with("unity")
+}
+
+fn is_skipped_subdir(name_lower: &str) -> bool {
+    matches!(
+        name_lower,
+        "_redist" | "_commonredist" | "redist" | "directx" | "battleye" | "easyanticheat" | "support" | "resources" | "mono" | "monobleedingedge" | "engine"
+    )
+}
+
+fn norm_tokens_simple(s: &str) -> String {
+    s.to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
+}
+
+fn pick_best_game_exe(game_dir: &Path, folder_title: &str) -> Option<PathBuf> {
+    let want = norm_tokens_simple(folder_title);
+    let mut candidates: Vec<(usize, i32, u64, PathBuf)> = Vec::new();
+    let mut stack: Vec<(usize, PathBuf)> = vec![(0, game_dir.to_path_buf())];
+
+    while let Some((depth, cur)) = stack.pop() {
+        let Ok(rd) = fs::read_dir(&cur) else {
+            continue;
+        };
+        for entry in rd.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+            let lower = file_name.to_ascii_lowercase();
+            if path.is_dir() {
+                if depth < 2 && !is_skipped_subdir(&lower) {
+                    stack.push((depth + 1, path));
+                }
+                continue;
+            }
+            if !lower.ends_with(".exe") || is_helper_exe(&lower) {
+                continue;
+            }
+            let stem = norm_tokens_simple(path.file_stem().and_then(|s| s.to_str()).unwrap_or(""));
+            let name_score = if !want.is_empty() && stem == want {
+                0
+            } else if !want.is_empty() && (stem.contains(&want) || want.contains(&stem)) && stem.len() >= 4 {
+                1
+            } else if lower == "launcher.exe" {
+                3
+            } else {
+                2
+            };
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            candidates.push((depth, name_score, u64::MAX - size, path));
+        }
+    }
+    candidates.sort_by_key(|(d, s, inv_sz, _)| (*s, *d, *inv_sz));
+    candidates.into_iter().next().map(|(_, _, _, p)| p)
+}
+
+fn folder_hash_id(path: &str) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in norm_dir_key(path).bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    format!("scan_{h:016x}")
+}
+
+fn scan_standalone_folder(root: &Path, claimed: &std::collections::HashSet<String>) -> Vec<Found> {
+    let Ok(entries) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        if !dir.is_dir() {
+            continue;
+        }
+        let dir_str = dir.to_string_lossy().to_string();
+        if claimed.contains(&norm_dir_key(&dir_str)) {
+            continue;
+        }
+        let raw_name = entry.file_name().to_string_lossy().to_string();
+        if raw_name.starts_with('.') || is_skipped_subdir(&raw_name.to_ascii_lowercase()) {
+            continue;
+        }
+        let Some(exe) = pick_best_game_exe(&dir, &raw_name) else {
+            continue;
+        };
+        let title = raw_name
+            .replace(['.', '_'], " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        if title.is_empty() {
+            continue;
+        }
+        out.push(Found {
+            source: "local",
+            source_id: folder_hash_id(&dir_str),
+            title,
+            install_dir: dir_str,
+            exe: exe.to_string_lossy().to_string(),
+            size_bytes: 0,
+            last_played: 0,
+            playtime_secs: 0,
+        });
+    }
     out
 }
 
@@ -704,6 +856,24 @@ mod tests {
     fn parses_riot_product_from_uninstall_command() {
         let cmd = r#""C:\Riot Games\Riot Client\RiotClientServices.exe" --uninstall-product=valorant --uninstall-patchline=live"#;
         assert_eq!(parse_riot_product_from_uninstall(cmd).as_deref(), Some("valorant"));
+    }
+
+    #[test]
+    fn picks_main_standalone_game_exe_and_skips_helpers() {
+        let root = std::env::temp_dir().join(format!("cinder-scan-test-{}", uuid::Uuid::new_v4().simple()));
+        let g = root.join("Hollow Knight");
+        let redist = g.join("_Redist");
+        fs::create_dir_all(&redist).unwrap();
+        fs::write(g.join("hollow_knight.exe"), b"game").unwrap();
+        fs::write(g.join("unins000.exe"), b"uninst").unwrap();
+        fs::write(g.join("UnityCrashHandler64.exe"), b"crash").unwrap();
+        fs::write(redist.join("dxwebsetup.exe"), b"dx").unwrap();
+
+        let found = scan_standalone_folder(&root, &std::collections::HashSet::new());
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Hollow Knight");
+        assert!(found[0].exe.ends_with("hollow_knight.exe"));
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

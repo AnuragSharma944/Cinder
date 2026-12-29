@@ -42,7 +42,8 @@ async fn get_library(state: State<'_, Db>) -> Result<Vec<Game>, String> {
 /// Looks for installed games and saves them. Runs off the UI thread.
 #[tauri::command]
 async fn scan_library(state: State<'_, Db>) -> Result<Vec<Game>, String> {
-    let found = tauri::async_runtime::spawn_blocking(scan::scan_all)
+    let dl_dir = downloads::current_downloads_dir(&state.pool).await;
+    let found = tauri::async_runtime::spawn_blocking(move || scan::scan_all_with_dirs(&[dl_dir]))
         .await
         .map_err(err)?;
     database::upsert_found(&state.pool, &found).await.map_err(err)?;

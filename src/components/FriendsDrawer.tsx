@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   socialRemoveFriend,
   socialRespondRequest,
@@ -38,17 +39,22 @@ function MiniAvatar({
 }
 
 export default function FriendsDrawer({
+  open,
   onClose,
   onOpenFriend,
   onOpenFull,
   onGoAccount,
 }: {
+  open: boolean;
   onClose: () => void;
   onOpenFriend: (uid: string) => void;
   onOpenFull: () => void;
   onGoAccount: () => void;
 }) {
   const { signedIn, overview, loading, error, refresh, setUsernameModalOpen } = useSocial();
+  const ref = useRef<HTMLDivElement>(null);
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<SocialUser | null>(null);
   const [searched, setSearched] = useState(false);
@@ -56,11 +62,38 @@ export default function FriendsDrawer({
   const [msg, setMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (signedIn) void refresh(false);
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+      if (signedIn) void refresh(false);
+    } else if (rendered) {
+      setClosing(true);
+      const t = window.setTimeout(() => {
+        setRendered(false);
+        setClosing(false);
+      }, 280);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, rendered, signedIn, refresh]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) {
+        const btn = (e.target as HTMLElement)?.closest?.(".friends");
+        if (!btn) onClose();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [signedIn, refresh, onClose]);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open, onClose]);
 
   const search = async () => {
     const term = query.trim().replace(/^@/, "");
@@ -126,13 +159,22 @@ export default function FriendsDrawer({
   };
 
   const me = overview?.me;
+  if (!rendered) return null;
 
   return (
-    <div className="drawer-backdrop" onClick={onClose}>
+    <>
+      {createPortal(
+        <div
+          className={"notif-scrim" + (closing ? " closing" : "")}
+          aria-hidden="true"
+          onClick={onClose}
+        />,
+        document.body
+      )}
       <aside
-        className="glass friends-drawer"
+        ref={ref}
+        className={"friends-pop" + (closing ? " closing" : "")}
         role="dialog"
-        aria-modal="true"
         aria-label="Friends"
         onClick={(e) => e.stopPropagation()}
       >
@@ -337,6 +379,6 @@ export default function FriendsDrawer({
           </div>
         )}
       </aside>
-    </div>
+    </>
   );
 }

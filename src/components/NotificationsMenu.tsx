@@ -1,4 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { downloadsOpenPath } from "../lib/downloads";
 import { useNotifications, type NotifKind } from "../notifications";
 import { useSocial } from "../social";
@@ -43,6 +44,22 @@ export default function NotificationsMenu({ go }: { go: (r: Route) => void }) {
   const { items, unreadCount, open, setOpen, markAllRead, removeOne, clearAll } = useNotifications();
   const { setDrawerOpen } = useSocial();
   const ref = useRef<HTMLDivElement>(null);
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      setClosing(false);
+    } else if (rendered) {
+      setClosing(true);
+      const t = window.setTimeout(() => {
+        setRendered(false);
+        setClosing(false);
+      }, 280);
+      return () => window.clearTimeout(t);
+    }
+  }, [open, rendered]);
 
   useEffect(() => {
     if (!open) return;
@@ -63,10 +80,24 @@ export default function NotificationsMenu({ go }: { go: (r: Route) => void }) {
     };
   }, [open, setOpen]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
-    <div ref={ref} className="glass notif-pop" role="dialog" aria-label="Notifications">
+    <>
+      {createPortal(
+        <div
+          className={"notif-scrim" + (closing ? " closing" : "")}
+          aria-hidden="true"
+          onClick={() => setOpen(false)}
+        />,
+        document.body
+      )}
+      <div
+        ref={ref}
+        className={"notif-pop" + (closing ? " closing" : "")}
+        role="dialog"
+        aria-label="Notifications"
+      >
       <div className="notif-head">
         <h2>Notifications</h2>
         <div className="notif-head-actions">
@@ -142,5 +173,6 @@ export default function NotificationsMenu({ go }: { go: (r: Route) => void }) {
         </div>
       )}
     </div>
+    </>
   );
 }
