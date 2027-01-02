@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="12" viewBox="0 0 840 12" role="img" aria-hidden="true">
+  <defs>
+    <linearGradient id="cinder-line" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#1f9d63" stop-opacity="0"/>
+      <stop offset="35%" stop-color="#1f9d63" stop-opacity="0.45"/>
+      <stop offset="50%" stop-color="#4be39a" stop-opacity="0.9"/>
+      <stop offset="65%" stop-color="#1f9d63" stop-opacity="0.45"/>
+      <stop offset="100%" stop-color="#1f9d63" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="5.25" width="840" height="1.5" rx="0.75" fill="url(#cinder-line)"/>
+  <circle cx="420" cy="6" r="2.75" fill="#4be39a" fill-opacity="0.9"/>
+</svg>
